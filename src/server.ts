@@ -180,7 +180,7 @@ app.post('/api/tickets/:idOrKey/comments', async (req, res) => {
   res.status(201).json(await createComment(ticket.id, { body: (body.body as string).trim(), author }));
 });
 
-// --- UI (Phase 2 will add public/index.html) -----------------------------------
+// --- UI (static single-page app; polls the same API agents use) ----------------
 
 app.use(express.static(path.join(import.meta.dirname, '..', 'public')));
 

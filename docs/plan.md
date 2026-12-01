@@ -26,10 +26,10 @@ Phases are ordered so the **API is usable by agents as early as possible** (Phas
 
 ## Phase 2 — Human UI
 
-- [ ] `public/index.html` + `style.css`: list view (filter tabs with counts, table, new-ticket form)
-- [ ] Detail view: status select (PATCH on change), description, comments + comment box
-- [ ] 5 s polling with hidden-tab pause; re-fetch after local mutations
-- [ ] Express serves `public/` at `/`
+- [x] `public/index.html` + `style.css`: list view (filter tabs with counts, table, new-ticket form)
+- [x] Detail view: status select (PATCH on change), description, comments + comment box
+- [x] 5 s polling with hidden-tab pause; re-fetch after local mutations
+- [x] Express serves `public/` at `/`
 
 **Done when:** a human creates a ticket in the browser and watches it change to `done` (via curl/agent) without refreshing.
 

@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tickets</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/">Tickets</a>
+    <span id="conn-dot" class="dot ok" title="API reachable"></span>
+    <div class="topbar-actions">
+      <button id="new-ticket-btn" class="btn primary" type="button">New ticket</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- ============================== List view ============================= -->
+    <section id="view-list">
+      <nav id="filter-tabs" class="tabs" aria-label="Filter tickets by status"></nav>
+
+      <form id="new-ticket-form" class="card form hidden" autocomplete="off">
+        <h2>New ticket</h2>
+        <label>Title *
+          <input id="f-title" required maxlength="200" placeholder="What needs doing?" />
+        </label>
+        <label>Description
+          <textarea id="f-desc" rows="4" placeholder="Optional context for whoever picks this up…"></textarea>
+        </label>
+        <div class="form-row">
+          <label>Priority
+            <select id="f-priority">
+              <option value="low">Low</option>
+              <option value="medium" selected>Medium</option>
+              <option value="high">High</option>
+            </select>
+          </label>
+          <label>Labels
+            <input id="f-labels" placeholder="comma, separated" />
+          </label>
+          <label>Your name
+            <input id="f-name" placeholder="optional — attributes your changes" />
+          </label>
+        </div>
+        <p class="hint">Labels let agents filter for their own work, e.g. <code>summarizer</code>. Your name is saved in this browser and used for tickets, comments and status changes you make.</p>
+        <div class="form-actions">
+          <button type="submit" class="btn primary">Create ticket</button>
+          <button type="button" class="btn" id="cancel-new-ticket">Cancel</button>
+        </div>
+      </form>
+
+      <div id="ticket-table" class="card table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Key</th>
+              <th>Title</th>
+              <th>Status</th>
+              <th>Priority</th>
+              <th>Labels</th>
+              <th class="right">Updated</th>
+            </tr>
+          </thead>
+          <tbody id="ticket-rows"></tbody>
+        </table>
+      </div>
+      <p id="list-empty" class="empty hidden"></p>
+      <p id="list-truncated" class="truncated-note hidden">Showing the first 200 tickets — narrow with a status tab.</p>
+    </section>
+
+    <!-- ============================= Detail view ============================ -->
+    <section id="view-detail" class="hidden">
+      <a href="#/" class="back">&larr; All tickets</a>
+
+      <div id="detail-missing" class="card hidden">
+        <p class="empty">This ticket doesn&rsquo;t exist (anymore).</p>
+      </div>
+
+      <div id="detail-body">
+        <header class="card detail-head">
+          <span id="d-key" class="key"></span>
+          <h1 id="d-title"></h1>
+          <select id="d-status" class="status-select" data-status="open" aria-label="Change status">
+            <option value="open">Open</option>
+            <option value="in_progress">In progress</option>
+            <option value="done">Done</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+        </header>
+
+        <div class="card">
+          <p id="d-meta" class="meta"></p>
+          <div id="d-description" class="description empty"></div>
+        </div>
+
+        <section class="card comments">
+          <h2 id="d-comment-count">Comments</h2>
+          <div id="d-comments"></div>
+          <form id="comment-form" class="comment-box">
+            <textarea id="c-body" rows="3" placeholder="Add a comment… (Ctrl/⌘+Enter to send)"></textarea>
+            <div class="form-actions end">
+              <button type="submit" class="btn primary">Comment</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="hidden" role="alert"></div>
+
+  <script>
+    'use strict';
+
+    // ------------------------------------------------------------------------
+    // Constants & state
+    // ------------------------------------------------------------------------
+    const POLL_MS = 5000;
+    const STATUSES = ['open', 'in_progress', 'done', 'cancelled'];
+    const STATUS_LABELS = { open: 'Open', in_progress: 'In progress', done: 'Done', cancelled: 'Cancelled' };
+    const NAME_KEY = 'ticket-system:name';
+
+    const state = {
+      view: 'list',            // 'list' | 'detail'
+      filter: 'all',           // active list tab
+      idOrKey: null,           // ticket shown in the detail view
+      tickets: [],             // summaries from the last list fetch
+      total: 0,                // unfiltered total reported by the API
+      detail: null,            // full ticket (incl. comments) for the detail view
+      detailTicketId: null,    // guards comment-list resets across tickets
+      commentIds: new Set(),   // comment ids already rendered in the detail view
+      lastListSig: null,       // JSON signature of the last rendered list (avoids flicker)
+      name: localStorage.getItem(NAME_KEY) || '',
+    };
+
+    let pollTimer = null;
+    let refreshing = false;
+    let statusChangePending = false;
+
+    // ------------------------------------------------------------------------
+    // DOM helpers — all user data goes through textContent, never innerHTML
+    // ------------------------------------------------------------------------
+    const $ = (sel) => document.querySelector(sel);
+
+    function el(tag, attrs = {}, ...children) {
+      const node = document.createElement(tag);
+      for (const [key, value] of Object.entries(attrs)) {
+        if (value === null || value === undefined) continue;
+        if (key === 'class') node.className = value;
+        else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+        else node.setAttribute(key, String(value));
+      }
+      for (const child of children.flat(Infinity)) {
+        if (child === null || child === undefined) continue;
+        node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+      }
+      return node;
+    }
+
+    // ------------------------------------------------------------------------
+    // API client — the same REST API agents use
+    // ------------------------------------------------------------------------
+    async function api(path, { method = 'GET', body } = {}) {
+      const res = await fetch('/api' + path, {
+        method,
+        headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      if (!res.ok) {
+        let message = `Request failed (HTTP ${res.status})`;
+        try {
+          const data = await res.json();
+          if (data && data.error && data.error.message) message = data.error.message;
+        } catch { /* non-JSON error body */ }
+        throw new Error(message);
+      }
+      return res.status === 204 ? null : res.json();
+    }
+
+    const enc = (s) => encodeURIComponent(s);
+    /** Who this human is, for created_by / updated_by / author. */
+    const actorName = () => state.name.trim() || 'system';
+
+    // ------------------------------------------------------------------------
+    // Polling — 5 s loop, paused while the tab is hidden
+    // ------------------------------------------------------------------------
+    function schedulePoll() {
+      clearTimeout(pollTimer);
+      if (document.hidden) return; // paused — visibilitychange resumes it
+      pollTimer = setTimeout(tick, POLL_MS);
+    }
+
+    async function tick() {
+      if (document.hidden) return; // hidden again before the timer fired
+      if (refreshing) return schedulePoll(); // previous fetch still in flight
+      refreshing = true;
+      try {
+        await refresh();
+        setConn(true);
+      } catch (err) {
+        setConn(false);
+        toast(err.message || String(err));
+      } finally {
+        refreshing = false;
+        schedulePoll();
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) clearTimeout(pollTimer);
+      else tick(); // tab visible again: fetch now, then resume the loop
+    });
+
+    function setConn(ok) {
+      const dot = $('#conn-dot');
+      dot.classList.toggle('ok', ok);
+      dot.classList.toggle('bad', !ok);
+      dot.title = ok ? 'API reachable' : 'API unreachable — retrying';
+    }
+
+    // ------------------------------------------------------------------------
+    // Routing — hash-based: #/ (list) and #/ticket/:idOrKey (detail)
+    // ------------------------------------------------------------------------
+    function route() {
+      const match = location.hash.match(/^#\/ticket\/(.+)$/);
+      if (match) {
+        state.view = 'detail';
+        state.idOrKey = decodeURIComponent(match[1]);
+      } else {
+        state.view = 'list';
+        state.idOrKey = null;
+      }
+      showView();
+      tick(); // fetch for the new view immediately, then keep polling
+    }
+
+    function showView() {
+      $('#view-list').classList.toggle('hidden', state.view !== 'list');
+      $('#view-detail').classList.toggle('hidden', state.view !== 'detail');
+      $('#new-ticket-btn').classList.toggle('hidden', state.view !== 'list');
+    }
+
+    window.addEventListener('hashchange', route);
+
+    // ------------------------------------------------------------------------
+    // Refresh dispatch
+    // ------------------------------------------------------------------------
+    async function refresh() {
+      if (state.view === 'list') return refreshList();
+      return refreshDetail();
+    }
+
+    // ------------------------------------------------------------------------
+    // List view
+    // ------------------------------------------------------------------------
+    const tabButtons = new Map(); // status value -> { button, count }
+
+    function buildTabs() {
+      const nav = $('#filter-tabs');
+      for (const [value, label] of [['all', 'All'], ...STATUSES.map((s) => [s, STATUS_LABELS[s]])]) {
+        const count = el('span', { class: 'tab-count' }, '0');
+        const button = el('button', { class: 'tab', type: 'button' }, label, count);
+        button.addEventListener('click', () => { state.filter = value; renderList(); });
+        tabButtons.set(value, { button, count });
+        nav.append(button);
+      }
+    }
+
+    async function refreshList() {
+      const data = await api('/tickets?limit=200');
+      state.tickets = data.tickets;
+      state.total = data.total;
+      renderList();
+    }
+
+    function renderList() {
+      // Tab counts: "All" uses the API total; per-status from what we fetched.
+      const counts = { all: state.total, open: 0, in_progress: 0, done: 0, cancelled: 0 };
+      for (const t of state.tickets) counts[t.status] = (counts[t.status] || 0) + 1;
+      for (const [value, { button, count }] of tabButtons) {
+        button.classList.toggle('active', state.filter === value);
+        count.textContent = String(counts[value] ?? 0);
+      }
+
+      const visible = state.filter === 'all' ? state.tickets : state.tickets.filter((t) => t.status === state.filter);
+      const rows = $('#ticket-rows');
+
+      // Rebuild only when the data actually changed; otherwise just refresh
+      // the relative timestamps so rows don't flicker under the cursor.
+      const sig = JSON.stringify(visible);
+      if (sig !== state.lastListSig) {
+        state.lastListSig = sig;
+        rows.replaceChildren(...visible.map(renderRow));
+      } else {
+        for (const tr of rows.children) refreshRelTime(tr);
+      }
+
+      $('#ticket-table').classList.toggle('hidden', visible.length === 0);
+      const empty = $('#list-empty');
+      empty.classList.toggle('hidden', visible.length > 0);
+      if (visible.length === 0) {
+        empty.textContent = state.tickets.length === 0
+          ? 'No tickets yet — create the first one.'
+          : `No ${STATUS_LABELS[state.filter].toLowerCase()} tickets.`;
+      }
+      $('#list-truncated').classList.toggle('hidden', state.total <= state.tickets.length);
+    }
+
+    function renderRow(t) {
+      const tr = el('tr', { class: 'row', onclick: () => (location.hash = `#/ticket/${enc(t.key)}`) },
+        el('td', { class: 'cell-key' }, t.key),
+        el('td', { class: 'cell-title' }, t.title),
+        el('td', {}, statusBadge(t.status)),
+        el('td', { class: `prio prio-${t.priority}` }, t.priority),
+        el('td', { class: 'cell-labels' }, ...t.labels.map(labelChip)),
+        el('td', { class: 'cell-updated right', title: new Date(t.updated_at).toLocaleString() }, relTime(t.updated_at)),
+      );
+      tr._ticket = t; // for in-place relative-time refreshes
+      return tr;
+    }
+
+    function refreshRelTime(tr) {
+      const cell = tr.querySelector('.cell-updated');
+      if (!cell || !tr._ticket) return;
+      const text = relTime(tr._ticket.updated_at);
+      if (cell.textContent !== text) cell.textContent = text;
+    }
+
+    function statusBadge(status) {
+      return el('span', { class: `badge badge-${status}` }, STATUS_LABELS[status] || status);
+    }
+
+    function labelChip(label) {
+      return el('span', { class: 'chip' }, label);
+    }
+
+    // ------------------------------------------------------------------------
+    // New ticket form
+    // ------------------------------------------------------------------------
+    function toggleForm(show) {
+      $('#new-ticket-form').classList.toggle('hidden', !show);
+      if (show) $('#f-title').focus();
+    }
+
+    // ------------------------------------------------------------------------
+    // Detail view
+    // ------------------------------------------------------------------------
+    async function refreshDetail() {
+      let data;
+      try {
+        data = await api(`/tickets/${enc(state.idOrKey)}`);
+      } catch (err) {
+        // A bad URL / deleted ticket is expected, not an API failure.
+        if (/does not exist/i.test(err.message)) {
+          $('#detail-missing').classList.remove('hidden');
+          $('#detail-body').classList.add('hidden');
+          return;
+        }
+        throw err;
+      }
+
+      $('#detail-missing').classList.add('hidden');
+      $('#detail-body').classList.remove('hidden');
+
+      // Switching tickets resets the rendered comment set.
+      if (state.detailTicketId !== data.id) {
+        state.detailTicketId = data.id;
+        state.commentIds = new Set();
+      }
+      state.detail = data;
+      renderDetail(data);
+    }
+
+    function renderDetail(t) {
+      document.title = `${t.key} — Tickets`;
+
+      if ($('#d-key').textContent !== t.key) $('#d-key').textContent = t.key;
+      if ($('#d-title').textContent !== t.title) $('#d-title').textContent = t.title;
+
+      // Status select — never clobber it while the user is interacting with
+      // it or a PATCH from this view is still in flight.
+      const sel = $('#d-status');
+      if (!statusChangePending && document.activeElement !== sel && sel.value !== t.status) {
+        sel.value = t.status;
+      }
+      if (sel.dataset.status !== t.status) sel.dataset.status = t.status;
+
+      // Meta row: priority, labels, attribution. Rebuild only when it changes.
+      const meta = $('#d-meta');
+      const signature = JSON.stringify([t.priority, t.labels, t.created_by, t.updated_by]);
+      if (meta.dataset.signature !== signature) {
+        meta.dataset.signature = signature;
+        meta.replaceChildren(
+          el('span', { class: `badge prio-badge prio-${t.priority}` }, t.priority),
+          ...t.labels.map(labelChip),
+          el('span', { class: 'meta-text' }, `created by ${t.created_by} · updated by ${t.updated_by}`),
+        );
+      }
+
+      // Description (plain text, pre-wrap).
+      const desc = $('#d-description');
+      if (desc.textContent !== t.description) {
+        desc.textContent = t.description || '';
+        desc.classList.toggle('empty', !t.description);
+      }
+
+      renderComments(t.comments);
+    }
+
+    function renderComments(comments) {
+      const box = $('#d-comments');
+      const current = new Set(comments.map((c) => String(c.id)));
+
+      if (state.commentIds.size > current.size || [...current].some((id) => !state.commentIds.has(id))) {
+        // First render (or out of sync): rebuild from scratch.
+        box.replaceChildren(...comments.map(renderComment));
+        state.commentIds = current;
+      } else {
+        // Append-only: add whatever is new (the API returns them sorted).
+        const nearBottom = window.innerHeight + window.scrollY >= document.body.offsetHeight - 120;
+        let added = 0;
+        for (const c of comments) {
+          if (!state.commentIds.has(String(c.id))) {
+            box.append(renderComment(c));
+            state.commentIds.add(String(c.id));
+            added++;
+          }
+        }
+        // Follow new comments only if the user is at the bottom and not typing.
+        if (added > 0 && nearBottom && document.activeElement !== $('#c-body')) {
+          window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+        }
+      }
+
+      $('#d-comment-count').textContent = `Comments (${comments.length})`;
+    }
+
+    function renderComment(c) {
+      return el('div', { class: 'comment' },
+        el('div', { class: 'comment-head' },
+          el('span', { class: 'author' + (c.author.startsWith('agent:') ? ' agent' : '') }, c.author),
+          el('time', { class: 'when', datetime: c.created_at, title: new Date(c.created_at).toLocaleString() }, relTime(c.created_at)),
+        ),
+        el('div', { class: 'comment-body' }, c.body),
+      );
+    }
+
+    // ------------------------------------------------------------------------
+    // Mutations — all go through the same API as agents, then re-fetch
+    // ------------------------------------------------------------------------
+    $('#d-status').addEventListener('change', async (e) => {
+      statusChangePending = true; // keep polling from reverting the select mid-PATCH
+      const status = e.target.value;
+      try {
+        await api(`/tickets/${enc(state.idOrKey)}`, { method: 'PATCH', body: { status, updated_by: actorName() } });
+        await refreshDetail(); // immediate feedback
+      } catch (err) {
+        toast(err.message);
+        if (state.detail) e.target.value = state.detail.status; // revert
+      } finally {
+        statusChangePending = false;
+      }
+    });
+
+    $('#comment-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = $('#c-body');
+      const body = input.value.trim();
+      if (!body) return;
+      try {
+        await api(`/tickets/${enc(state.idOrKey)}/comments`, { method: 'POST', body: { body, author: actorName() } });
+        input.value = '';
+        await refreshDetail(); // immediate feedback (also picks up the new comment)
+      } catch (err) {
+        toast(err.message); // keep the text so it can be retried
+      }
+    });
+
+    $('#c-body').addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') $('#comment-form').requestSubmit();
+    });
+
+    // ------------------------------------------------------------------------
+    // New ticket submit
+    // ------------------------------------------------------------------------
+    $('#new-ticket-btn').addEventListener('click', () => toggleForm(true));
+    $('#cancel-new-ticket').addEventListener('click', () => toggleForm(false));
+
+    $('#new-ticket-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const title = $('#f-title').value.trim();
+      if (!title) { toast('Title is required'); return; }
+
+      const body = { title };
+      const description = $('#f-desc').value.trim();
+      if (description) body.description = description;
+      const priority = $('#f-priority').value;
+      if (priority !== 'medium') body.priority = priority;
+      const labels = $('#f-labels').value.split(',').map((s) => s.trim()).filter(Boolean);
+      if (labels.length) body.labels = labels;
+
+      const name = $('#f-name').value.trim();
+      if (name) {
+        body.created_by = name;
+        state.name = name;
+        localStorage.setItem(NAME_KEY, name);
+      }
+
+      try {
+        const ticket = await api('/tickets', { method: 'POST', body });
+        // Reset the form (keep the name for next time).
+        $('#f-title').value = '';
+        $('#f-desc').value = '';
+        $('#f-priority').value = 'medium';
+        $('#f-labels').value = '';
+        toggleForm(false);
+        location.hash = `#/ticket/${enc(ticket.key)}`; // route() fetches the detail
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
+    // ------------------------------------------------------------------------
+    // Toast + relative time
+    // ------------------------------------------------------------------------
+    let toastTimer = null;
+    function toast(message) {
+      const t = $('#toast');
+      t.textContent = message;
+      t.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => t.classList.add('hidden'), 5000);
+    }
+
+    function relTime(iso) {
+      const then = Date.parse(iso);
+      if (Number.isNaN(then)) return '';
+      const s = Math.max(0, (Date.now() - then) / 1000);
+      if (s < 45) return 'just now';
+      const m = s / 60;
+      if (m < 2) return `${Math.round(s)}s ago`;
+      if (m < 60) return `${Math.floor(m)}m ago`;
+      const h = m / 60;
+      if (h < 24) return `${Math.floor(h)}h ago`;
+      const d = h / 24;
+      if (d < 7) return `${Math.floor(d)}d ago`;
+      return new Date(then).toLocaleDateString();
+    }
+
+    // ------------------------------------------------------------------------
+    // Init
+    // ------------------------------------------------------------------------
+    $('#f-name').value = state.name;
+    buildTabs();
+    route(); // parse the hash, show the right view, start polling
+
+  </script>
+</body>
+</html>
