@@ -15,12 +15,12 @@ Phases are ordered so the **API is usable by agents as early as possible** (Phas
 
 ## Phase 1 — REST API (agents unblocked)
 
-- [ ] `src/types.ts`: `Ticket`, `Comment`, status/priority union types, API DTOs
-- [ ] Tickets: create (with `AGT-n` key generation), list (`status`, `label`, `limit` filters, priority/age ordering)
-- [ ] Tickets: detail (with comments), update (`status`, `title`, `description`, `priority`, `labels`; maintains `updated_at`/`updated_by`)
-- [ ] Comments: list (with `?since=`), create; append-only
-- [ ] Consistent error shape `{ error: { code, message } }` with 400/404/500
-- [ ] Accept numeric id **or** `AGT-n` key in all `:idOrKey` routes
+- [x] `src/types.ts`: `Ticket`, `Comment`, status/priority union types, API DTOs
+- [x] Tickets: create (with `AGT-n` key generation), list (`status`, `label`, `limit` filters, priority/age ordering)
+- [x] Tickets: detail (with comments), update (`status`, `title`, `description`, `priority`, `labels`; maintains `updated_at`/`updated_by`)
+- [x] Comments: list (with `?since=`), create; append-only
+- [x] Consistent error shape `{ error: { code, message } }` with 400/404/500
+- [x] Accept numeric id **or** `AGT-n` key in all `:idOrKey` routes
 
 **Done when:** the full agent workflow from the design doc works end-to-end with `curl` (poll → claim → comment → done).
 
