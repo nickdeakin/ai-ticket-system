@@ -35,9 +35,9 @@ Phases are ordered so the **API is usable by agents as early as possible** (Phas
 
 ## Phase 3 — Polish & docs
 
-- [ ] Seed script (`npm run seed`) with a few sample tickets/comments for demo
-- [ ] README quickstart verified from scratch (Docker Postgres path included)
-- [ ] Edge cases: empty file/empty title, missing DB (clear startup error), concurrent updates
+- [x] Seed script (`npm run seed`) with a few sample tickets/comments for demo
+- [x] README quickstart verified from scratch (Docker Postgres path included)
+- [x] Edge cases: empty file/empty title, missing DB (clear startup error), concurrent updates
 - [x] `.gitignore` (`node_modules`, `.env`)
 
 **Done when:** a fresh clone + `docker run postgres` + two commands gets to a working demo.

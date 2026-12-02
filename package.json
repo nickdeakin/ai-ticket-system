@@ -8,7 +8,9 @@
   },
   "scripts": {
     "dev": "node --env-file=.env src/server.ts",
-    "db:schema": "node --env-file=.env scripts/apply-schema.ts"
+    "db:schema": "node --env-file=.env scripts/apply-schema.ts",
+    "seed": "node --env-file=.env scripts/seed.ts",
+    "setup": "npm run db:schema && npm run seed"
   },
   "dependencies": {
     "express": "^5.3.0",

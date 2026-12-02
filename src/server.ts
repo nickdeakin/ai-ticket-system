@@ -1,6 +1,7 @@
 import path from 'node:path';
 import express from 'express';
 import {
+  assertDatabaseReady,
   checkDatabase,
   createComment,
   createTicket,
@@ -103,9 +104,9 @@ app.get('/api/tickets', async (req, res) => {
 
 app.post('/api/tickets', async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
-  if (typeof body.title !== 'string' || body.title.trim() === '') badRequest('title is required');
+  if (body.title === undefined) badRequest('title is required');
 
-  const input: CreateTicketInput = { title: body.title.trim() };
+  const input: CreateTicketInput = { title: requireNonEmptyString(body.title, 'title') };
   if (body.description !== undefined) input.description = optionalString(body.description, 'description') ?? '';
   if (body.priority !== undefined) {
     if (!isPriority(body.priority)) badRequest(`priority must be one of ${TICKET_PRIORITIES.join(', ')}`);
@@ -203,6 +204,15 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
   console.error('[api] unhandled error:', err);
   res.status(500).json({ error: { code: 'db_error', message: err instanceof Error ? err.message : String(err) } });
 });
+
+// Fail fast if the database is unreachable or uncreated — a clear startup
+// error beats binding the port and 503-ing every request.
+try {
+  await assertDatabaseReady();
+} catch (err) {
+  console.error(`[ticket-system] ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+}
 
 const port = Number(process.env.PORT ?? 4000);
 app.listen(port, '127.0.0.1', () => {

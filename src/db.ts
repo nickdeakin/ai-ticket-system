@@ -11,11 +11,15 @@ import type {
   UpdateTicketInput,
 } from './types.ts';
 
-const connectionString = process.env.DATABASE_URL;
-if (!connectionString) {
+const envUrl = process.env.DATABASE_URL;
+if (!envUrl) {
   console.error('DATABASE_URL is not set — copy .env.example to .env and fill it in.');
   process.exit(1);
 }
+
+// Re-assert the narrowed type: top-level narrowing does not propagate into
+// hoisted function declarations, so functions read this `string`-typed const.
+const connectionString: string = envUrl;
 
 export const pool = new pg.Pool({ connectionString, max: 5 });
 
@@ -27,6 +31,30 @@ pool.on('error', (err) => {
 export async function checkDatabase(): Promise<{ now: string }> {
   const { rows } = await pool.query('SELECT now() AS now');
   return { now: (rows[0].now as Date).toISOString() };
+}
+
+/**
+ * Startup gate: the database must be reachable AND the schema applied, or we
+ * fail fast with a clear error instead of serving 503s on every request.
+ * Throws an Error whose message is safe to print verbatim (password masked).
+ */
+export async function assertDatabaseReady(): Promise<void> {
+  try {
+    await pool.query('SELECT now()');
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `cannot reach the database at ${connectionString.replace(/:[^:@/]*@/, ':***@')}\n` +
+        `  ${message}\n` +
+        'Is Postgres running? Check DATABASE_URL in .env, then try `npm run db:schema`.',
+    );
+  }
+
+  const { rows } = await pool.query(`SELECT to_regclass('tickets') AS tickets, to_regclass('comments') AS comments`);
+  const missing = [rows[0].tickets ? '' : 'tickets', rows[0].comments ? '' : 'comments'].filter(Boolean);
+  if (missing.length > 0) {
+    throw new Error(`database is reachable but missing table(s): ${missing.join(', ')} — run \`npm run db:schema\` first.`);
+  }
 }
 
 // ---------------------------------------------------------------------------
