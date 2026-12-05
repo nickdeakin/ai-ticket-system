@@ -6,10 +6,11 @@
  * resets the sequences. Running it twice yields the same demo. It destroys
  * any existing data — use only on a local demo database.
  *
- * AGT-1…6 are generic tasks. AGT-7 is the administration feature. Its page
- * story (AGT-8) is mid-pipeline: design done, code in progress. The user-table
- * story (AGT-13) waits on that page. AGT-18 is an ungrouped Login page story
- * with higher priority that has not started.
+ * AGT-1…6 are generic tasks. AGT-7 is the administration feature, in the
+ * Admin console product. Its page story (AGT-8) is mid-pipeline: design done,
+ * code in progress. The user-table story (AGT-13) waits on that page. AGT-18
+ * is an ungrouped Login page story with higher priority that has not started.
+ * Sample game is an empty product. Nothing is pinned.
  *
  * Usage: npm run seed   (run `npm run db:schema` first if the tables are missing)
  */
@@ -345,9 +346,24 @@ try {
   }
 
   // Reset sequences so the next created ticket continues after the demo set.
+  await client.query('DELETE FROM products');
+  await client.query(
+    `INSERT INTO products (id, name, description) VALUES
+       (1, 'Admin console', 'Operator application.'),
+       (2, 'Sample game', '')`,
+  );
+  await client.query('UPDATE tickets SET product_id = 1 WHERE id = 7');
+  await client.query(
+    `INSERT INTO queue_pin (id, ticket_id, updated_by)
+     VALUES (1, NULL, 'system')
+     ON CONFLICT (id) DO UPDATE
+       SET ticket_id = NULL, updated_by = 'system', updated_at = now()`,
+  );
+
   await client.query(`SELECT setval('tickets_id_seq', (SELECT max(id) FROM tickets))`);
   await client.query(`SELECT setval('comments_id_seq', (SELECT max(id) FROM comments))`);
   await client.query(`SELECT setval('ticket_relations_id_seq', (SELECT max(id) FROM ticket_relations))`);
+  await client.query(`SELECT setval('products_id_seq', (SELECT max(id) FROM products))`);
 
   await client.query('COMMIT');
 } catch (err) {
@@ -367,5 +383,5 @@ const byStatus = (s: Status): number => tickets.filter((t) => t.status === s).le
 console.log(
   `[seed] wiped and re-seeded: ${tickets.length} tickets ` +
     `(${byStatus('open')} open, ${byStatus('in_progress')} in_progress, ${byStatus('done')} done, ${byStatus('cancelled')} cancelled), ` +
-    `${comments.length} comments, ${relations.length} relations.`,
+    `${comments.length} comments, ${relations.length} relations, 2 products.`,
 );

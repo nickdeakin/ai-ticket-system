@@ -40,6 +40,10 @@ export interface TicketSummary {
   feature_seq: number | null;
   /** User story that depends_on this stage. Null unless type is a stage. */
   story_key: string | null;
+  /** Set only on a feature that belongs to a product. */
+  product_id: number | null;
+  /** Set only on a feature that belongs to a product. */
+  product_name: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -77,6 +81,8 @@ export interface CreateTicketInput {
   feature?: string;
   /** Create-time only. Predecessor user stories, in edge order. */
   depends_on?: string[];
+  /** Create-time only. Product id for a feature. Null leaves the feature unassigned. */
+  product?: number | null;
 }
 
 /** `POST /api/tickets` with `type: user_story` — the story plus the four stage tasks. */
@@ -91,6 +97,35 @@ export interface UpdateTicketInput {
   priority?: TicketPriority;
   labels?: string[];
   updated_by?: string;
+  /** Product id for a feature. Null clears it. */
+  product?: number | null;
+}
+
+export interface Product {
+  id: number;
+  name: string;
+  description: string;
+  feature_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateProductInput {
+  name: string;
+  description?: string;
+}
+
+export interface UpdateProductInput {
+  name?: string;
+  description?: string;
+}
+
+/** `GET /api/queue` and `PUT /api/queue`. */
+export interface QueueState {
+  ticket: TicketSummary | null;
+  eligible: boolean;
+  /** Why an existing pin was skipped. Null when the pin is eligible or absent. */
+  reason: string | null;
 }
 
 export interface CreateCommentInput {
@@ -132,6 +167,8 @@ export interface StoryNextResult {
   feature: TicketSummary | null;
   /** Present only when the winning unit is a feature whose members are all done or cancelled. */
   close_feature?: boolean;
+  /** Present only when an eligible queue pin chose this unit. */
+  pinned?: boolean;
 }
 
 /** `GET /api/tickets/:idOrKey/next` */

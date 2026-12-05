@@ -2,7 +2,7 @@
 
 One Node process serves both the human UI and the REST API, backed by one PostgreSQL database. No queues, no microservices, no build step. The UI is just another client of the same API agents use.
 
-**Phase 6 is implemented in the working tree (2026-12-05) and is not committed.** The last commit is still Phase 5 (`7a5e6d2`). `scripts/run-next.ts` understands `close_feature`. [handover.md](../handover.md) records the running system.
+**Phase 7 is implemented in the working tree (2026-12-05) and is not committed.** The last commit is still Phase 5 (`7a5e6d2`). Phase 6 (features) and Phase 7 (products and the queue pin) are both in that tree. [handover.md](../handover.md) records the running system.
 
 ## Architecture
 
@@ -483,7 +483,9 @@ Relations stay, including the membership rows. Do not draw the stage pipeline un
 | Same feature, or both ungrouped | A cross-feature edge hides the predecessor from the group the operator is looking at. |
 | No implicit predecessor from membership seq | Seq is display order. Parallel stories are allowed. The user-table story waits on the page story because that edge was written. |
 | Creating a feature creates no stories | The operator adds small stories on purpose. Each story still creates its four stages. |
-| Selection: started unit, then a feature ready to close, then unstarted | Finish work that has started, including closing the feature, before a higher-priority unstarted story. Inside a feature: started story, story priority, membership seq, age. |
+| Selection: started unit, then a feature ready to close, then unstarted | Finish work that has started, including closing the feature, before a higher-priority unstarted story. Inside a feature: started story, story priority, membership seq, age. An eligible queue pin wins ahead of every rank. |
+| A product is its own record, and only a feature has one | An app or a game is not a ticket. Stories and tasks follow the feature for display. Ungrouped stories and loose tasks show only on All products. |
+| One queue pin | A human names one feature or one user story. A done, cancelled, or blocked pin stays stored and is skipped. The product dropdown does not change `stories/next`. |
 | A blocked successor is never selected | Including when it already has an in-progress stage. `story_busy` stays one in-progress stage per story, counting only stage targets at seq 1–4. |
 | The script closes the feature | The tester closes the story. It cannot know whether other stories remain. |
 | Script JSON only adds fields | `feature_closed` is separate from `closed`, so "a story was closed" stays unambiguous. |
@@ -499,13 +501,31 @@ Relations stay, including the membership rows. Do not draw the stage pipeline un
 | No feature flag, no down migration | Local demo. Schema apply is idempotent. Seed wipes. Revert plus reseed is the rollback. |
 | Port 4000 default | Avoids collisions with common local services. |
 
+## Phase 7 — Products and the queue pin
+
+A product is an app or a game. It is a row in `products` (`id`, `name`, `description`), not a ticket. Names are unique ignoring case, 1–80 characters. `tickets.product_id` is set only when `type` is `feature` (`tickets_product_feature_check`). Deleting a product sets those features back to no product.
+
+`GET /api/products` returns `{ products }` ordered by name. `POST /api/products` creates one (201). `PATCH /api/products/:id` renames or edits the description. `DELETE /api/products/:id` is 204. A repeated name is 409 `duplicate_product` with message `a product named {name} already exists`.
+
+`POST /api/tickets` with `type: feature` may include `product` (a product id, or null). The same field on any other type is 400 `invalid_body` with message `only a feature can belong to a product`. `PATCH` accepts `product` only on a feature. Unknown ids are 404 `Product {id} does not exist`. Summaries copy `product_id` and `product_name`. Both are null except on a feature that has a product.
+
+`queue_pin` stores one ticket id. `GET /api/queue` and `PUT /api/queue` with `{ ticket, updated_by? }` share one shape: `{ ticket, eligible, reason }`. `ticket` is an id, an `AGT-n` key, or null to clear. A stage or a loose task is 400 `only a feature or a user story can be next`.
+
+Skip reasons, first match: `{key} is {status}` when the pin is done or cancelled; `{key} cannot be next — waiting on {depKey} ({status})` for the open predecessor with the smallest seq; `{featureKey} is {status}` when the story's feature is done or cancelled; `{key} has no story to run` when a pinned feature has no eligible member and is not ready to close. `reason` is null when `eligible` is true. No pin is `{ ticket: null, eligible: true, reason: null }`.
+
+An eligible pin is what `GET /api/stories/next` returns, with `pinned: true`. A pinned feature still uses the inside-feature order (started story, then priority, then membership seq, then age). A pinned feature whose members are all done or cancelled returns `close_feature: true`. A pinned story returns that story, and its feature when it has one. An ineligible pin is left in place and the Phase 6 rank runs, without `pinned`. `npm run next` copies `pinned: true` onto the printed object. It still does not launch an agent.
+
+The list keeps one `GET /api/tickets?limit=200` and filters in the browser. Defaults, restored on reload: All products, type All, status Active (open or in progress). The product dropdown lists products. The type dropdown is All, Feature, User story, or Tasks. A chosen product shows that product's features and their stories. Ungrouped stories and loose tasks stay on All products. Type Feature hides child rows but keeps a feature visible when a child matches the status filter. Type User story shows story rows under a feature header. Type Tasks shows `type: task` only. Tasks under a chosen product show `Tasks are not grouped by product.`
+
+Feature and user-story rows, and those detail pages, have Make next / Clear next. The pinned row shows a Next badge even when the pin is skipped; the detail page shows `reason`. The new-ticket form sends `product` only when the type is Feature. Feature detail can change the product. A story under a feature shows the product as text. An ungrouped story has no product line.
+
 ## Seed (Phase 6 target)
 
 Wipe-and-reseed. AGT-1…6 stay the generic tasks, including AGT-2 in progress and comments 1–4. Replace the Login-page pipeline with the administration feature, and keep one ungrouped story so selection is visible.
 
 | Key | Type | Title | Status | Notes |
 | --- | --- | --- | --- | --- |
-| AGT-7 | `feature` | Add administration section | open, medium | label `admin`. About 10h old. |
+| AGT-7 | `feature` | Add administration section | open, medium | label `admin`. About 10h old. Product Admin console. |
 | AGT-8 | `user_story` | Add administration page | open, medium | member seq 1. `Project: ~/projects/admin`. |
 | AGT-9 | `design_task` | Design: Add administration page | done | Designer comment about `/admin`, a heading, and an empty main region. |
 | AGT-10 | `code_task` | Code: Add administration page | in progress | **Resume target.** Coder comment about `/admin`, not a login form. |
@@ -516,16 +536,16 @@ Wipe-and-reseed. AGT-1…6 stay the generic tasks, including AGT-2 in progress a
 | AGT-18 | `user_story` | Login page | open, high | Ungrouped. All stages open. About 6h old. Label `login`. |
 | AGT-19…22 | the four stages of AGT-18 | open, high | |
 
-22 tickets: 16 open, 2 in progress (AGT-2, AGT-10), 3 done (AGT-1, AGT-5, AGT-9), 1 cancelled (AGT-6). 6 comments. 24 relations. `setval` to `max(id)` leaves the next ticket at AGT-23 and the next comment at 7.
+22 tickets: 16 open, 2 in progress (AGT-2, AGT-10), 3 done (AGT-1, AGT-5, AGT-9), 1 cancelled (AGT-6). 6 comments. 24 relations. Products: Admin console (AGT-7) and Sample game (no features). The queue pin is empty. `setval` to `max(id)` leaves the next ticket at AGT-23 and the next comment at 7.
 
-`GET /api/stories/next` on this seed returns AGT-8 inside AGT-7. AGT-13 is blocked. AGT-18 is unstarted and loses to the started feature. AGT-2 is a task and is not a story. `npm run seed` loads this set.
+`GET /api/stories/next` on this seed returns AGT-8 inside AGT-7, with no `pinned` field. AGT-13 is blocked. AGT-18 is unstarted and loses to the started feature. AGT-2 is a task and is not a story. `npm run seed` loads this set.
 
 ## Planned file layout
 
 ```
 ticket-system/
 ├── README.md
-├── docs/design.md         # ← you are here (Phase 6 spec; implemented in the working tree)
+├── docs/design.md         # ← you are here (Phase 6 and Phase 7; implemented in the working tree)
 ├── docs/plan.md
 ├── handover.md
 ├── schema.sql

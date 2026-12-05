@@ -40,6 +40,7 @@ interface StoryPick {
   story: Summary | null;
   feature: Summary | null;
   close_feature?: boolean;
+  pinned?: boolean;
 }
 
 interface Work {
@@ -87,6 +88,11 @@ function featureFields(feature: Summary | null): { feature: string | null; featu
   return { feature: feature?.key ?? null, feature_title: feature?.title ?? null };
 }
 
+function withPin(body: Record<string, unknown>, picked: StoryPick): Record<string, unknown> {
+  if (picked.pinned) body.pinned = true;
+  return body;
+}
+
 function waitingKey(message: string, blocked: Summary[]): string | null {
   const match = message.match(/waiting on (AGT-\d+)/);
   if (match) return match[1];
@@ -102,7 +108,7 @@ try {
       status: 'done',
       updated_by: 'system',
     });
-    print({ story: null, ...fields, feature_closed: true });
+    print(withPin({ story: null, ...fields, feature_closed: true }, picked));
     process.exit(0);
   }
 
@@ -116,7 +122,7 @@ try {
   const blockedBy = work.blocked_by ?? [];
 
   if (blockedBy.length > 0) {
-    print({ ...fields, story: storyKey, blocked: true, waiting_on: blockedBy[0].key });
+    print(withPin({ ...fields, story: storyKey, blocked: true, waiting_on: blockedBy[0].key }, picked));
     process.exit(0);
   }
 
@@ -125,7 +131,7 @@ try {
       await api(`/tickets/${encodeURIComponent(storyKey)}`, 'PATCH', { status: 'done', updated_by: 'system' });
     } catch (err) {
       if (err instanceof ApiFailure && err.code === 'blocked_by_dependencies') {
-        print({ ...fields, story: storyKey, blocked: true, waiting_on: waitingKey(err.message, blockedBy) });
+        print(withPin({ ...fields, story: storyKey, blocked: true, waiting_on: waitingKey(err.message, blockedBy) }, picked));
         process.exit(0);
       }
       throw err;
@@ -142,7 +148,7 @@ try {
         printed.feature_closed = true;
       }
     }
-    print(printed);
+    print(withPin(printed, picked));
     process.exit(0);
   }
 
@@ -153,7 +159,7 @@ try {
 
   const others = work.in_progress.filter((t) => t.key !== next.key);
   if (others.length > 0) {
-    print({ ...fields, story: storyKey, busy: true, in_progress: others.map((t) => t.key) });
+    print(withPin({ ...fields, story: storyKey, busy: true, in_progress: others.map((t) => t.key) }, picked));
     process.exit(0);
   }
 
@@ -162,7 +168,7 @@ try {
   }
 
   const role = ROLES[next.type];
-  print({
+  print(withPin({
     ...fields,
     story: storyKey,
     task: next.key,
@@ -170,7 +176,7 @@ try {
     role_file: role.role_file,
     agent: role.agent,
     resume: next.status === 'in_progress',
-  });
+  }, picked));
 } catch (err) {
   console.error(`[next] ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);

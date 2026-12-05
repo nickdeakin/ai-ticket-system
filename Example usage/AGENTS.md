@@ -78,6 +78,8 @@ A timer calls these before it starts you. You normally do not need to call them 
 
 `story` and `feature` are both `null` when nothing is eligible. `close_feature: true` means every member story is done or cancelled and the feature itself is still open. The script marks that feature `done` and stops. Otherwise the server prefers a started feature, or a started ungrouped story, ahead of unstarted work. Inside a feature it prefers a started story, then higher priority, then membership order. A story whose predecessor is not done or cancelled is not selected.
 
+A human can pin one feature or one user story (`PUT /api/queue`). You do not set or clear that pin. When the pin is eligible, this response also has `"pinned": true` and that unit wins, ahead of other started work. A done, cancelled, or blocked pin is skipped and this response has no `pinned` field.
+
 `GET /tickets/<story>/next`
 
 ```json
@@ -115,7 +117,8 @@ A timer calls these before it starts you. You normally do not need to call them 
 { "tickets": [ { "id": 10, "key": "AGT-10", "title": "Code: Add administration page",
                  "status": "in_progress", "priority": "medium", "type": "code_task",
                  "labels": ["admin"], "feature_key": null, "feature_seq": null,
-                 "story_key": "AGT-8", "created_at": "...", "updated_at": "..." } ],
+                 "story_key": "AGT-8", "product_id": null, "product_name": null,
+                 "created_at": "...", "updated_at": "..." } ],
   "total": 1 }
 ```
 
@@ -130,7 +133,7 @@ Ordered by priority (`high`, `medium`, `low`), then oldest. Summaries omit `desc
 
 `type` defaults to `task`. → **201** the ticket, status `open`.
 
-`"type": "feature"` creates one ticket and no stories. `"type": "user_story"` also creates the four stage tasks and the dependency edges, in one transaction. Optional `feature` (an id or a key) puts the story in that feature. Optional `depends_on` (an array of story ids or keys) makes this story wait on those stories. The 201 body is the story plus `created` (the four tasks, design then code then document then test). `type` cannot be changed later.
+`"type": "feature"` creates one ticket and no stories. Optional `product` is a product id. `"type": "user_story"` also creates the four stage tasks and the dependency edges, in one transaction. Optional `feature` (an id or a key) puts the story in that feature. Optional `depends_on` (an array of story ids or keys) makes this story wait on those stories. Sending `product` on a story is 400 `invalid_body`. The 201 body is the story plus `created` (the four tasks, design then code then document then test). `type` cannot be changed later.
 
 ### `GET /tickets/:idOrKey`
 
@@ -146,7 +149,7 @@ A relation is either `depends_on` (this ticket waits on `ticket`) or `dependent`
 
 ### `PATCH /tickets/:idOrKey`
 
-Any non-empty subset of `status`, `title`, `description`, `priority`, `labels`, `updated_by`. Sending `type` → **400** `invalid_type`. Sending `feature` or `depends_on` → **400** `invalid_body`. Change membership and story dependencies with the relations routes.
+Any non-empty subset of `status`, `title`, `description`, `priority`, `labels`, `updated_by`. A feature may also send `product` (an id, or null to clear it). Sending `product` on any other type → **400** `invalid_body` (`only a feature can belong to a product`). Sending `type` → **400** `invalid_type`. Sending `feature` or `depends_on` → **400** `invalid_body`. Change membership and story dependencies with the relations routes.
 
 Two gates:
 
@@ -179,7 +182,7 @@ Two gates:
 
 ## 5. Fields
 
-**Ticket:** `id`, `key` (`AGT-<id>`), `title`, `description`, `status` (`open`, `in_progress`, `done`, `cancelled`), `priority` (`low`, `medium`, `high`), `type` (`task`, `user_story`, `feature`, `design_task`, `code_task`, `document_task`, `test_task`), `labels` (string array, free-form tags), `feature_key`, `feature_seq`, `story_key`, `created_by`, `updated_by`, `created_at`, `updated_at`.
+**Ticket:** `id`, `key` (`AGT-<id>`), `title`, `description`, `status` (`open`, `in_progress`, `done`, `cancelled`), `priority` (`low`, `medium`, `high`), `type` (`task`, `user_story`, `feature`, `design_task`, `code_task`, `document_task`, `test_task`), `labels` (string array, free-form tags), `feature_key`, `feature_seq`, `story_key`, `product_id`, `product_name` (set only on a feature that belongs to a product), `created_by`, `updated_by`, `created_at`, `updated_at`.
 
 **Comment:** `id`, `ticket_id`, `author`, `body`, `created_at`.
 
@@ -205,6 +208,7 @@ Standalone `type: task` tickets have no pipeline. Label filtering (`?status=open
 | 409 | `blocked_by_dependencies` | A dependency is not done or cancelled. Stop. |
 | 409 | `story_busy` | Another task on this story is in progress. Stop. |
 | 409 | `duplicate_relation` | That edge already exists. |
+| 409 | `duplicate_product` | A product with that name already exists. |
 | 409 | `invalid_relation` | The story already belongs to a feature, or a move or detach still has a story dependency. Fix the request. Do not retry in a loop. |
 | 409 | `dependency_cycle` | That dependency would cycle. Fix the request. Do not retry in a loop. |
 | 500 | `db_error` | Back off and retry a few times, then stop. |
@@ -225,4 +229,5 @@ Standalone `type: task` tickets have no pipeline. Label filtering (`?status=open
 - Don't edit or delete comments. Add another comment.
 - Don't retry a 409 in a loop.
 - Don't mark a feature done. The timer script does that.
+- Don't call `PUT /api/queue`. A human sets which feature or story is next.
 - Don't cancel someone else's in-progress task. The tester's reopen is the exception.

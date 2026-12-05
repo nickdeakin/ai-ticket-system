@@ -4,17 +4,23 @@ import {
   assertDatabaseReady,
   checkDatabase,
   createComment,
+  createProduct,
   createRelation,
   createTicket,
+  deleteProduct,
   deleteRelation,
   findTicket,
+  getQueue,
   listComments,
   listFeatureStories,
+  listProducts,
   listRelations,
   listTickets,
   nextStory,
   nextWork,
   pool,
+  setQueue,
+  updateProduct,
   updateTicket,
 } from './db.ts';
 import { RELATION_TYPES, RuleError, TICKET_PRIORITIES, TICKET_STATUSES, TICKET_TYPES } from './types.ts';
@@ -105,6 +111,27 @@ function optionalString(value: unknown, field: string): string | undefined {
   return value;
 }
 
+/** A product id, or null to leave a feature unassigned. */
+function requireProductId(value: unknown): number | null {
+  if (value === null) return null;
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return value;
+  badRequest('product must be a product id or null');
+}
+
+function requireProductName(value: unknown): string {
+  if (typeof value !== 'string') badRequest('name must be a non-empty string');
+  const name = value.trim();
+  if (name === '') badRequest('name must be a non-empty string');
+  if (name.length > 80) badRequest('name must be 80 characters or fewer');
+  return name;
+}
+
+function requireProductParam(raw: string | string[]): number {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (!/^\d+$/.test(value)) badRequest('product id must be an integer');
+  return Number(value);
+}
+
 function optionalLabels(value: unknown): string[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.some((l) => typeof l !== 'string' || l.trim() === '')) {
@@ -178,6 +205,7 @@ app.post('/api/tickets', async (req, res) => {
   if (body.created_by !== undefined) input.created_by = requireNonEmptyString(body.created_by, 'created_by');
   if (body.feature !== undefined) input.feature = optionalRef(body.feature, 'feature');
   if (body.depends_on !== undefined) input.depends_on = optionalDependsOn(body.depends_on);
+  if ('product' in body) input.product = requireProductId(body.product);
   if (body.type !== undefined) {
     if (!isType(body.type)) badRequest(`type must be one of ${TICKET_TYPES.join(', ')}`, 'invalid_type');
     input.type = body.type;
@@ -269,6 +297,10 @@ app.patch('/api/tickets/:idOrKey', async (req, res) => {
   }
   if (body.labels !== undefined) input.labels = optionalLabels(body.labels);
   if (body.updated_by !== undefined) input.updated_by = requireNonEmptyString(body.updated_by, 'updated_by');
+  if ('product' in body) {
+    if (ticket.type !== 'feature') badRequest('only a feature can belong to a product');
+    input.product = requireProductId(body.product);
+  }
 
   if (Object.keys(input).length === 0) badRequest('no fields to update');
 
@@ -304,6 +336,56 @@ app.post('/api/tickets/:idOrKey/comments', async (req, res) => {
   if (body.author !== undefined) author = requireNonEmptyString(body.author, 'author');
 
   res.status(201).json(await createComment(ticket.id, { body: (body.body as string).trim(), author }));
+});
+
+// --- products -----------------------------------------------------------------
+
+app.get('/api/products', async (_req, res) => {
+  res.json({ products: await listProducts() });
+});
+
+app.post('/api/products', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  if (body.name === undefined) badRequest('name is required');
+  const description = body.description !== undefined ? optionalString(body.description, 'description') ?? '' : '';
+  res.status(201).json(await createProduct({ name: requireProductName(body.name), description }));
+});
+
+app.patch('/api/products/:id', async (req, res) => {
+  const id = requireProductParam(req.params.id);
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const input: { name?: string; description?: string } = {};
+  if (body.name !== undefined) input.name = requireProductName(body.name);
+  if (body.description !== undefined) input.description = optionalString(body.description, 'description') ?? '';
+  if (Object.keys(input).length === 0) badRequest('no fields to update');
+  const updated = await updateProduct(id, input);
+  if (!updated) throw new ApiError(404, 'not_found', `Product ${id} does not exist`);
+  res.json(updated);
+});
+
+app.delete('/api/products/:id', async (req, res) => {
+  const id = requireProductParam(req.params.id);
+  const removed = await deleteProduct(id);
+  if (!removed) throw new ApiError(404, 'not_found', `Product ${id} does not exist`);
+  res.status(204).end();
+});
+
+// --- queue pin ----------------------------------------------------------------
+
+app.get('/api/queue', async (_req, res) => {
+  res.json(await getQueue());
+});
+
+app.put('/api/queue', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  if (!('ticket' in body)) badRequest('ticket is required');
+  let ref: string | null;
+  if (body.ticket === null) ref = null;
+  else if (typeof body.ticket === 'number' && Number.isInteger(body.ticket)) ref = String(body.ticket);
+  else if (typeof body.ticket === 'string' && body.ticket.trim() !== '') ref = body.ticket.trim();
+  else badRequest('ticket must be a ticket id, an AGT-n key, or null');
+  const updatedBy = body.updated_by === undefined ? 'system' : requireNonEmptyString(body.updated_by, 'updated_by');
+  res.json(await setQueue(ref, updatedBy));
 });
 
 // --- UI (static single-page app; polls the same API agents use) ----------------

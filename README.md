@@ -1,6 +1,6 @@
 # Ticket System
 
-A minimal Jira-like ticketing system for local use: a small web UI for humans and a clean REST API for AI agents. A feature groups user stories. Each user story creates four tasks (design, code, document, test). A timer runs one fresh agent per task; the task type is the role. Humans watch it happen in the browser.
+A minimal Jira-like ticketing system for local use: a small web UI for humans and a clean REST API for AI agents. A product is an app or a game. A feature belongs to one product and groups user stories. Each user story creates four tasks (design, code, document, test). A timer runs one fresh agent per task; the task type is the role. Humans watch it happen in the browser and can pin which feature or story runs next.
 
 ## Requirements (v1)
 
@@ -13,7 +13,7 @@ A minimal Jira-like ticketing system for local use: a small web UI for humans an
 ## Non-goals (v1)
 
 - Auth beyond binding to localhost, user accounts, roles
-- Projects / boards / a general subtask tree beyond features and the story pipeline / attachments / notifications
+- Per-product agent queues, accounts, attachments, notifications, or a subtask tree beyond product → feature → story → the four stages
 - Anything that requires a JavaScript build step
 
 ## Stack
@@ -34,7 +34,7 @@ open ──▶ in_progress ──▶ done
   └────────────┴──▶ cancelled
 ```
 
-- **Story runs** call `GET /api/stories/next`, then `GET /api/tickets/<story>/next`, claim that one task, comment, and set `done`. The task `type` is the role. When every member story of a feature is done or cancelled, the script marks the feature done. See [Example usage/README.md](Example%20usage/README.md).
+- **Story runs** call `GET /api/stories/next`, then `GET /api/tickets/<story>/next`, claim that one task, comment, and set `done`. The task `type` is the role. A pinned feature or story jumps the queue. When every member story of a feature is done or cancelled, the script marks the feature done. See [Example usage/README.md](Example%20usage/README.md).
 - **Standalone tasks** (`type: task`) can still be polled with `GET /api/tickets?status=open&label=…`.
 - **Humans** create tickets in the UI and watch status/comments update live (5 s polling).
 - A ticket can be set `done` only when everything it depends on is `done` or `cancelled`. Only one task per user story can be `in_progress`. Tickets with no relations keep the old last-write-wins behavior.
@@ -59,7 +59,7 @@ npm install && cp .env.example .env   # 1. deps + config — edit .env if your P
 npm run setup && npm run dev          # 2. create DB + tables, seed demo data, start
 ```
 
-Open http://localhost:4000 — you'll see the seeded demo, including the administration feature (AGT-7) and its page story mid-pipeline (UI + API on one port).
+Open http://localhost:4000 — you'll see the seeded demo. The list hides done and cancelled tickets. The administration feature (AGT-7) is in the Admin console product, and its page story is mid-pipeline (UI + API on one port).
 
 The server exits with a clear error at startup if the database is unreachable or the schema is missing, so a bad `.env` fails loudly rather than serving 503s.
 
@@ -69,7 +69,7 @@ The server exits with a clear error at startup if the database is unreachable or
 | ------------------- | ---------------------------------------------------------------------------- |
 | `npm run dev`       | Start the UI + API on http://localhost:4000 (bound to 127.0.0.1)             |
 | `npm run db:schema` | Create the `tickets` database (if missing) and apply `schema.sql`. Idempotent |
-| `npm run seed`      | **Wipe all tickets, comments, and relations** and re-insert the demo set (AGT-1 … AGT-22). Idempotent — local demo DBs only |
+| `npm run seed`      | **Wipe tickets, comments, relations, and products** and re-insert the demo set (AGT-1 … AGT-22, two products, no pin). Idempotent — local demo DBs only |
 | `npm run setup`     | `db:schema` + `seed` in one go                                               |
 | `npm run next`      | Print the next story and task (and the role file) as JSON. Does not launch an agent |
 
@@ -78,6 +78,7 @@ The server exits with a clear error at startup if the database is unreachable or
 Full contract in [docs/design.md](docs/design.md). All `:idOrKey` routes accept a numeric id or an `AGT-n` key; errors are `{ error: { code, message } }`.
 
 ```bash
+curl http://localhost:4000/api/products                              # apps and games
 curl http://localhost:4000/api/stories/next                          # next user story, and its feature
 curl http://localhost:4000/api/tickets/AGT-8/next                    # next task on that story
 curl -X POST http://localhost:4000/api/tickets \
@@ -91,4 +92,6 @@ curl -X PATCH http://localhost:4000/api/tickets/AGT-10 \
      -d '{"status":"in_progress","updated_by":"agent:coder"}'        # claim or resume
 ```
 
-`npm run next` prints the same choice as those two GETs, plus the role file (`Example usage/roles/coder.md` for a `code_task`). On the demo seed that is feature AGT-7, story AGT-8, task AGT-10, with `resume` true.
+`PUT /api/queue` with `{ "ticket": "AGT-18" }` makes that story next. `{ "ticket": null }` clears it. When the pin wins, `stories/next` includes `"pinned": true`.
+
+`npm run next` prints the same choice as those two GETs, plus the role file (`Example usage/roles/coder.md` for a `code_task`). On the demo seed that is feature AGT-7, story AGT-8, task AGT-10, with `resume` true, and no pin.

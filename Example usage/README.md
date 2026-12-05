@@ -53,7 +53,7 @@ The response is the story plus `created` (design, code, document, test). Priorit
 
 ## 2. Let the timer pick the next task
 
-`npm run next` asks for the next story, then the next task, and prints JSON. It does not launch a model. Every object includes `feature` (a key, or null) and `feature_title`.
+`npm run next` asks for the next story, then the next task, and prints JSON. It does not launch a model. Every object includes `feature` (a key, or null) and `feature_title`. A human can pin one feature or one user story with `PUT /api/queue`. When that pin is the unit being run, the printed object also has `"pinned": true`. The product filter on the board does not change this choice.
 
 ```bash
 npm run next
@@ -80,6 +80,7 @@ npm run next
 | `"blocked": true` | The story is waiting on `waiting_on`. Do not retry. |
 | `"busy": true` | Some other task on the story is `in_progress`. Skip this firing. |
 | `task` + `role_file` | One task to do. `resume: true` means it was already claimed. |
+| `"pinned": true` | A human set this feature or story as next. |
 
 Point your timer at a command you choose. One invocation, one task. A typical firing:
 

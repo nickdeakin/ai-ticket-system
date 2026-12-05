@@ -18,6 +18,33 @@
   <main>
     <!-- ============================== List view ============================= -->
     <section id="view-list">
+      <div class="list-toolbar">
+        <label>Product
+          <select id="product-filter"></select>
+        </label>
+        <label>Type
+          <select id="type-filter">
+            <option value="all" selected>All</option>
+            <option value="feature">Feature</option>
+            <option value="user_story">User story</option>
+            <option value="task">Tasks</option>
+          </select>
+        </label>
+        <button id="new-product-btn" class="btn" type="button">New product</button>
+      </div>
+      <form id="new-product-form" class="card form hidden" autocomplete="off">
+        <h2>New product</h2>
+        <label>Name *
+          <input id="p-name" required maxlength="80" placeholder="An app or a game" />
+        </label>
+        <label>Description
+          <textarea id="p-desc" rows="2" placeholder="Optional"></textarea>
+        </label>
+        <div class="form-actions">
+          <button type="submit" class="btn primary">Create product</button>
+          <button type="button" class="btn" id="cancel-new-product">Cancel</button>
+        </div>
+      </form>
       <nav id="filter-tabs" class="tabs" aria-label="Filter tickets by status"></nav>
 
       <form id="new-ticket-form" class="card form hidden" autocomplete="off">
@@ -58,6 +85,9 @@
         <label id="f-feature-label" class="hidden">Feature
           <select id="f-feature"></select>
         </label>
+        <label id="f-product-label" class="hidden">Product
+          <select id="f-product"></select>
+        </label>
         <p class="hint">Labels let agents filter for their own work, e.g. <code>summarizer</code>. A feature groups user stories. Each user story creates its four stage tasks. Your name is saved in this browser and used for tickets, comments and status changes you make.</p>
         <div class="form-actions">
           <button type="submit" class="btn primary">Create ticket</button>
@@ -76,6 +106,7 @@
               <th>Priority</th>
               <th class="col-labels">Labels</th>
               <th class="right">Updated</th>
+              <th class="col-queue"></th>
             </tr>
           </thead>
           <tbody id="ticket-rows"></tbody>
@@ -109,6 +140,20 @@
           <p id="d-meta" class="meta"></p>
           <div id="d-description" class="description empty"></div>
         </div>
+
+        <section id="d-queue" class="card hidden">
+          <div class="queue-row">
+            <button id="d-queue-btn" class="btn" type="button">Make next</button>
+            <p id="d-queue-reason" class="hint hidden"></p>
+          </div>
+        </section>
+
+        <section id="d-product" class="card hidden">
+          <h2>Product</h2>
+          <label class="product-field">Product
+            <select id="d-product-select"></select>
+          </label>
+        </section>
 
         <section id="d-stories" class="card stories hidden">
           <h2>Stories</h2>
@@ -181,7 +226,7 @@
     // ------------------------------------------------------------------------
     const POLL_MS = 5000;
     const STATUSES = ['open', 'in_progress', 'done', 'cancelled'];
-    const STATUS_LABELS = { open: 'Open', in_progress: 'In progress', done: 'Done', cancelled: 'Cancelled' };
+    const STATUS_LABELS = { active: 'Active', open: 'Open', in_progress: 'In progress', done: 'Done', cancelled: 'Cancelled' };
     const TYPE_LABELS = {
       task: 'Task',
       feature: 'Feature',
@@ -197,7 +242,11 @@
 
     const state = {
       view: 'list',            // 'list' | 'detail'
-      filter: 'all',           // active list tab
+      filter: 'active',        // status tab; active hides done and cancelled
+      productId: 'all',        // 'all' or a product id string
+      typeFilter: 'all',       // all | feature | user_story | task
+      products: [],
+      queue: { ticket: null, eligible: true, reason: null },
       idOrKey: null,           // ticket shown in the detail view
       tickets: [],             // summaries from the last list fetch
       total: 0,                // unfiltered total reported by the API
@@ -212,6 +261,7 @@
     let pollTimer = null;
     let refreshing = false;
     let statusChangePending = false;
+    let productChangePending = false;
 
     // ------------------------------------------------------------------------
     // DOM helpers — all user data goes through textContent, never innerHTML
@@ -333,7 +383,7 @@
 
     function buildTabs() {
       const nav = $('#filter-tabs');
-      for (const [value, label] of [['all', 'All'], ...STATUSES.map((s) => [s, STATUS_LABELS[s]])]) {
+      for (const [value, label] of [['active', 'Active'], ['all', 'All'], ...STATUSES.map((s) => [s, STATUS_LABELS[s]])]) {
         const count = el('span', { class: 'tab-count' }, '0');
         const button = el('button', { class: 'tab', type: 'button' }, label, count);
         button.addEventListener('click', () => { state.filter = value; renderList(); });
@@ -343,9 +393,16 @@
     }
 
     async function refreshList() {
-      const data = await api('/tickets?limit=200');
+      const [data, products, queue] = await Promise.all([
+        api('/tickets?limit=200'),
+        api('/products'),
+        api('/queue'),
+      ]);
       state.tickets = data.tickets;
       state.total = data.total;
+      state.products = products.products;
+      state.queue = queue;
+      fillProductSelects();
       if (!$('#new-ticket-form').classList.contains('hidden')) fillFeatureSelect();
       renderList();
     }
@@ -355,7 +412,18 @@
     }
 
     function statusMatch(ticket) {
-      return state.filter === 'all' || ticket.status === state.filter;
+      if (state.filter === 'all') return true;
+      if (state.filter === 'active') return ticket.status === 'open' || ticket.status === 'in_progress';
+      return ticket.status === state.filter;
+    }
+
+    function featureInProduct(feature) {
+      if (state.productId === 'all') return true;
+      return String(feature.product_id) === String(state.productId);
+    }
+
+    function isPinned(ticket) {
+      return !!(state.queue.ticket && state.queue.ticket.key === ticket.key);
     }
 
     /** Group one list payload into features, ungrouped stories, and loose tasks. */
@@ -440,8 +508,11 @@
 
     function renderList() {
       // Tab counts still include every ticket, including stages that are not rows.
-      const counts = { all: state.total, open: 0, in_progress: 0, done: 0, cancelled: 0 };
-      for (const t of state.tickets) counts[t.status] = (counts[t.status] || 0) + 1;
+      const counts = { all: state.total, active: 0, open: 0, in_progress: 0, done: 0, cancelled: 0 };
+      for (const t of state.tickets) {
+        counts[t.status] = (counts[t.status] || 0) + 1;
+        if (t.status === 'open' || t.status === 'in_progress') counts.active++;
+      }
       for (const [value, { button, count }] of tabButtons) {
         button.classList.toggle('active', state.filter === value);
         count.textContent = String(counts[value] ?? 0);
@@ -450,36 +521,78 @@
       const board = buildBoard(state.tickets);
       const nodes = [];
       const sig = [];
+      const productSelected = state.productId !== 'all';
+      const features = [...board.features, ...board.syntheticFeatures].filter(featureInProduct);
 
       const pushTicket = (ticket, className, chips) => {
-        nodes.push(renderRow(ticket, className, chips));
-        sig.push([className, ticket.key, ticket.title, ticket.status, ticket.priority, ticket.feature_seq ?? '', chips.map((c) => c.textContent).join('|'), ticket.updated_at]);
+        const pinned = isPinned(ticket);
+        const shown = pinned ? [chip('next-chip', 'Next'), ...chips] : chips;
+        nodes.push(renderRow(ticket, className, shown));
+        sig.push([
+          className, ticket.key, ticket.title, ticket.status, ticket.priority,
+          ticket.feature_seq ?? '', ticket.product_id ?? '',
+          shown.map((c) => c.textContent).join('|'),
+          ticket.updated_at, pinned ? 'pin' : '',
+          state.productId, state.typeFilter, state.filter,
+        ]);
       };
       const pushSection = (label) => {
-        nodes.push(el('tr', { class: 'section-header' }, el('td', { colspan: '7' }, label)));
-        sig.push(['section', label]);
+        nodes.push(el('tr', { class: 'section-header' }, el('td', { colspan: '8' }, label)));
+        sig.push(['section', label, state.productId, state.typeFilter, state.filter]);
       };
 
-      const pushFeature = (feature) => {
-        const kids = (board.members.get(feature.key) || []).filter((story) => storyVisible(story, board));
-        const visible = feature.synthetic ? kids.length > 0 : statusMatch(feature) || kids.length > 0;
-        if (!visible) return;
+      const visibleKids = (feature) =>
+        (board.members.get(feature.key) || []).filter((story) => storyVisible(story, board));
+      const featureShown = (feature, kids) =>
+        feature.synthetic ? kids.length > 0 : statusMatch(feature) || kids.length > 0;
+
+      const pushFeature = (feature, withChildren) => {
+        const kids = visibleKids(feature);
+        if (!featureShown(feature, kids)) return;
         pushTicket(feature, 'row row-feature', featureChips(feature, board));
-        for (const story of kids) pushTicket(story, 'row row-child', storyChips(story, board));
+        if (withChildren) {
+          for (const story of kids) pushTicket(story, 'row row-child', storyChips(story, board));
+        }
       };
-      for (const feature of board.features) pushFeature(feature);
-      for (const feature of board.syntheticFeatures) pushFeature(feature);
 
-      const looseStories = [...board.ungrouped, ...board.syntheticStories].filter((story) => storyVisible(story, board));
-      if (looseStories.length > 0) {
-        pushSection('Ungrouped');
-        for (const story of looseStories) pushTicket(story, 'row', storyChips(story, board));
-      }
-
-      const looseTasks = [...board.tasks, ...board.orphanStages].filter(statusMatch).sort(byPrioThenAge);
-      if (looseTasks.length > 0) {
-        pushSection('Tasks');
-        for (const task of looseTasks) pushTicket(task, 'row', []);
+      if (state.typeFilter === 'task') {
+        if (!productSelected) {
+          const looseTasks = board.tasks.filter(statusMatch).sort(byPrioThenAge);
+          if (looseTasks.length > 0) {
+            pushSection('Tasks');
+            for (const task of looseTasks) pushTicket(task, 'row', []);
+          }
+        }
+      } else if (state.typeFilter === 'feature') {
+        for (const feature of features) pushFeature(feature, false);
+      } else if (state.typeFilter === 'user_story') {
+        for (const feature of features) {
+          const kids = visibleKids(feature);
+          if (kids.length === 0) continue;
+          pushSection(`${feature.key} ${feature.title}`);
+          for (const story of kids) pushTicket(story, 'row', storyChips(story, board));
+        }
+        if (!productSelected) {
+          const looseStories = [...board.ungrouped, ...board.syntheticStories].filter((story) => storyVisible(story, board));
+          if (looseStories.length > 0) {
+            pushSection('Ungrouped');
+            for (const story of looseStories) pushTicket(story, 'row', storyChips(story, board));
+          }
+        }
+      } else {
+        for (const feature of features) pushFeature(feature, true);
+        if (!productSelected) {
+          const looseStories = [...board.ungrouped, ...board.syntheticStories].filter((story) => storyVisible(story, board));
+          if (looseStories.length > 0) {
+            pushSection('Ungrouped');
+            for (const story of looseStories) pushTicket(story, 'row', storyChips(story, board));
+          }
+          const looseTasks = [...board.tasks, ...board.orphanStages].filter(statusMatch).sort(byPrioThenAge);
+          if (looseTasks.length > 0) {
+            pushSection('Tasks');
+            for (const task of looseTasks) pushTicket(task, 'row', []);
+          }
+        }
       }
 
       const rows = $('#ticket-rows');
@@ -495,9 +608,16 @@
       const empty = $('#list-empty');
       empty.classList.toggle('hidden', nodes.length > 0);
       if (nodes.length === 0) {
-        empty.textContent = state.tickets.length === 0
-          ? 'No tickets yet — create the first one.'
-          : `No ${STATUS_LABELS[state.filter].toLowerCase()} tickets.`;
+        const product = state.products.find((p) => String(p.id) === String(state.productId));
+        if (state.typeFilter === 'task' && state.productId !== 'all') {
+          empty.textContent = 'Tasks are not grouped by product.';
+        } else if (state.productId !== 'all') {
+          empty.textContent = `No tickets for ${product ? product.name : 'this product'}.`;
+        } else if (state.tickets.length === 0) {
+          empty.textContent = 'No tickets yet — create the first one.';
+        } else {
+          empty.textContent = `No ${STATUS_LABELS[state.filter].toLowerCase()} tickets.`;
+        }
       }
       $('#list-truncated').classList.toggle('hidden', state.total <= state.tickets.length);
     }
@@ -515,6 +635,7 @@
           class: 'cell-updated right',
           title: t.updated_at ? new Date(t.updated_at).toLocaleString() : '',
         }, t.updated_at ? relTime(t.updated_at) : ''),
+        el('td', { class: 'cell-queue' }, queueButton(t)),
       );
       if (!t.synthetic) tr._ticket = t;
       return tr;
@@ -539,6 +660,70 @@
       return el('span', { class: 'chip' }, label);
     }
 
+    function queueButton(ticket) {
+      if (ticket.synthetic || (ticket.type !== 'feature' && ticket.type !== 'user_story')) return null;
+      const pinned = isPinned(ticket);
+      return el('button', {
+        class: 'btn row-next',
+        type: 'button',
+        onclick: (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setNext(pinned ? null : ticket.key);
+        },
+      }, pinned ? 'Clear next' : 'Make next');
+    }
+
+    async function setNext(ticket) {
+      try {
+        state.queue = await api('/queue', {
+          method: 'PUT',
+          body: { ticket, updated_by: actorName() },
+        });
+        if (state.view === 'list') renderList();
+        else if (state.detail) renderDetail(state.detail);
+        toast(ticket ? `Next is ${ticket}` : 'Queue cleared');
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+
+    /** Rebuild a product dropdown when its option list changes. Skip while focused. */
+    function fillNamedSelect(select, blankLabel, value) {
+      if (!select || document.activeElement === select) return select ? select.value : '';
+      const sig = `${blankLabel}|${state.products.map((p) => `${p.id}:${p.name}`).join(',')}`;
+      if (select.dataset.signature !== sig) {
+        select.dataset.signature = sig;
+        select.replaceChildren(
+          el('option', { value: '' }, blankLabel),
+          ...state.products.map((p) => el('option', { value: String(p.id) }, p.name)),
+        );
+      }
+      const next = [...select.options].some((option) => option.value === value) ? value : '';
+      if (select.value !== next) select.value = next;
+      return next;
+    }
+
+    function fillProductSelects() {
+      const chosen = fillNamedSelect(
+        $('#product-filter'),
+        'All products',
+        state.productId === 'all' ? '' : String(state.productId),
+      );
+      if (chosen === '' && state.productId !== 'all') state.productId = 'all';
+      const create = $('#f-product');
+      if (!create || document.activeElement === create) return;
+      const sig = state.products.map((p) => `${p.id}:${p.name}`).join(',');
+      if (create.dataset.signature === sig) return;
+      const current = create.value;
+      create.dataset.signature = sig;
+      create.replaceChildren(
+        el('option', { value: '' }, 'No product'),
+        ...state.products.map((p) => el('option', { value: String(p.id) }, p.name)),
+      );
+      if ([...create.options].some((option) => option.value === current)) create.value = current;
+    }
+
     // ------------------------------------------------------------------------
     // New ticket form
     // ------------------------------------------------------------------------
@@ -557,7 +742,14 @@
     async function refreshDetail() {
       let data;
       try {
-        data = await api(`/tickets/${enc(state.idOrKey)}`);
+        const [ticket, products, queue] = await Promise.all([
+          api(`/tickets/${enc(state.idOrKey)}`),
+          api('/products'),
+          api('/queue'),
+        ]);
+        data = ticket;
+        state.products = products.products;
+        state.queue = queue;
       } catch (err) {
         // A bad URL / deleted ticket is expected, not an API failure.
         if (/does not exist/i.test(err.message)) {
@@ -582,10 +774,15 @@
         // A real option list can be empty, so the cleared mark must not be "".
         $('#s-depends').dataset.signature = '*';
         $('#story-dep-target').dataset.signature = '*';
+        $('#d-product-select').dataset.signature = '*';
       }
       if (data.type === 'user_story') {
         const list = await api('/tickets?type=user_story&limit=200');
         state.storyCandidates = list.tickets;
+        if (data.feature_key) {
+          const feature = await api(`/tickets/${enc(data.feature_key)}`);
+          data.feature_product_name = feature.product_name;
+        }
       } else {
         state.storyCandidates = [];
       }
@@ -609,7 +806,9 @@
 
       // Meta row: priority, labels, attribution. Rebuild only when it changes.
       const meta = $('#d-meta');
-      const signature = JSON.stringify([t.type, t.priority, t.labels, t.feature_key, t.created_by, t.updated_by]);
+      const signature = JSON.stringify([
+        t.type, t.priority, t.labels, t.feature_key, t.feature_product_name, t.created_by, t.updated_by,
+      ]);
       if (meta.dataset.signature !== signature) {
         meta.dataset.signature = signature;
         const featureNote = t.type !== 'user_story'
@@ -617,15 +816,21 @@
           : t.feature_key
             ? el('a', { class: 'feature-link', href: `#/ticket/${enc(t.feature_key)}` }, `Feature ${t.feature_key}`)
             : el('span', { class: 'feature-note' }, 'No feature');
-        meta.replaceChildren(
+        const productNote = t.type === 'user_story' && t.feature_key
+          ? el('span', { class: 'feature-note' }, t.feature_product_name ? `Product ${t.feature_product_name}` : 'No product')
+          : null;
+        meta.replaceChildren(...[
           typeBadge(t.type),
           el('span', { class: `badge prio-badge prio-${t.priority}` }, t.priority),
           ...t.labels.map(labelChip),
           featureNote,
+          productNote,
           el('span', { class: 'meta-text' }, `created by ${t.created_by} · updated by ${t.updated_by}`),
-        );
+        ].filter(Boolean));
       }
 
+      renderQueue(t);
+      renderProductField(t);
       renderFeatureStories(t);
       renderRelations(t);
 
@@ -637,6 +842,27 @@
       }
 
       renderComments(t.comments);
+    }
+
+    function renderQueue(t) {
+      const card = $('#d-queue');
+      const show = t.type === 'feature' || t.type === 'user_story';
+      card.classList.toggle('hidden', !show);
+      if (!show) return;
+      const pinned = isPinned(t);
+      $('#d-queue-btn').textContent = pinned ? 'Clear next' : 'Make next';
+      const reason = $('#d-queue-reason');
+      const text = pinned && !state.queue.eligible && state.queue.reason ? state.queue.reason : '';
+      reason.textContent = text;
+      reason.classList.toggle('hidden', !text);
+    }
+
+    function renderProductField(t) {
+      const card = $('#d-product');
+      const show = t.type === 'feature';
+      card.classList.toggle('hidden', !show);
+      if (!show || productChangePending) return;
+      fillNamedSelect($('#d-product-select'), 'No product', t.product_id == null ? '' : String(t.product_id));
     }
 
     function renderFeatureStories(t) {
@@ -910,18 +1136,23 @@
       const type = $('#f-type').value;
       const hint = $('#f-type-hint');
       const feature = $('#f-feature-label');
+      const product = $('#f-product-label');
       if (type === 'user_story') {
         hint.textContent = 'This will also create its design, code, document and test tasks.';
         hint.classList.remove('hidden');
         feature.classList.remove('hidden');
+        product.classList.add('hidden');
         fillFeatureSelect();
       } else if (type === 'feature') {
         hint.textContent = 'Groups user stories. It does not create stories. Each story you add creates its own design, code, document and test tasks.';
         hint.classList.remove('hidden');
         feature.classList.add('hidden');
+        product.classList.remove('hidden');
+        fillProductSelects();
       } else {
         hint.classList.add('hidden');
         feature.classList.add('hidden');
+        product.classList.add('hidden');
       }
     }
 
@@ -943,6 +1174,62 @@
     }
 
     $('#f-type').addEventListener('change', syncTypeHint);
+    $('#product-filter').addEventListener('change', (e) => {
+      state.productId = e.target.value === '' ? 'all' : e.target.value;
+      renderList();
+    });
+    $('#type-filter').addEventListener('change', (e) => {
+      state.typeFilter = e.target.value;
+      renderList();
+    });
+    $('#new-product-btn').addEventListener('click', () => {
+      $('#new-product-form').classList.remove('hidden');
+      $('#p-name').focus();
+    });
+    $('#cancel-new-product').addEventListener('click', () => {
+      $('#new-product-form').classList.add('hidden');
+    });
+    $('#new-product-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = $('#p-name').value.trim();
+      if (!name) { toast('Name is required'); return; }
+      const body = { name };
+      const description = $('#p-desc').value.trim();
+      if (description) body.description = description;
+      try {
+        const created = await api('/products', { method: 'POST', body });
+        $('#p-name').value = '';
+        $('#p-desc').value = '';
+        $('#new-product-form').classList.add('hidden');
+        state.productId = 'all';
+        toast(`Created ${created.name}`);
+        await refreshList();
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+    $('#d-queue-btn').addEventListener('click', () => {
+      if (!state.detail) return;
+      const pinned = isPinned(state.detail);
+      setNext(pinned ? null : state.detail.key);
+    });
+    $('#d-product-select').addEventListener('change', async (e) => {
+      if (!state.detail || state.detail.type !== 'feature') return;
+      productChangePending = true;
+      const product = e.target.value === '' ? null : Number(e.target.value);
+      try {
+        await api(`/tickets/${enc(state.idOrKey)}`, {
+          method: 'PATCH',
+          body: { product, updated_by: actorName() },
+        });
+        await refreshDetail();
+      } catch (err) {
+        toast(err.message);
+        e.target.value = state.detail.product_id == null ? '' : String(state.detail.product_id);
+      } finally {
+        productChangePending = false;
+      }
+    });
 
     $('#new-ticket-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -951,6 +1238,7 @@
 
       const body = { title, type: $('#f-type').value };
       if (body.type === 'user_story' && $('#f-feature').value) body.feature = $('#f-feature').value;
+      if (body.type === 'feature' && $('#f-product').value) body.product = Number($('#f-product').value);
       const description = $('#f-desc').value.trim();
       if (description) body.description = description;
       const priority = $('#f-priority').value;
@@ -972,6 +1260,7 @@
         $('#f-desc').value = '';
         $('#f-type').value = 'task';
         $('#f-feature').value = '';
+        $('#f-product').value = '';
         syncTypeHint();
         $('#f-priority').value = 'medium';
         $('#f-labels').value = '';

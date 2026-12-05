@@ -4,12 +4,15 @@ import {
   STAGE_TYPES,
   type Comment,
   type CreateCommentInput,
+  type CreateProductInput,
   type CreateRelationInput,
   type CreateStoryResult,
   type CreateTicketInput,
   type FeatureStory,
   type ListTicketsQuery,
   type NextResult,
+  type Product,
+  type QueueState,
   type Relation,
   type StageType,
   type StoryNextResult,
@@ -18,6 +21,7 @@ import {
   type TicketStatus,
   type TicketSummary,
   type TicketType,
+  type UpdateProductInput,
   type UpdateTicketInput,
 } from './types.ts';
 
@@ -64,21 +68,32 @@ export async function assertDatabaseReady(): Promise<void> {
     `SELECT to_regclass('public.tickets') AS tickets,
             to_regclass('public.comments') AS comments,
             to_regclass('public.ticket_relations') AS ticket_relations,
+            to_regclass('public.products') AS products,
+            to_regclass('public.queue_pin') AS queue_pin,
             EXISTS (
               SELECT 1 FROM information_schema.columns
               WHERE table_schema = 'public' AND table_name = 'tickets' AND column_name = 'type'
-            ) AS has_type`,
+            ) AS has_type,
+            EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'public' AND table_name = 'tickets' AND column_name = 'product_id'
+            ) AS has_product`,
   );
   const missing = [
     rows[0].tickets ? '' : 'tickets',
     rows[0].comments ? '' : 'comments',
     rows[0].ticket_relations ? '' : 'ticket_relations',
+    rows[0].products ? '' : 'products',
+    rows[0].queue_pin ? '' : 'queue_pin',
   ].filter(Boolean);
   if (missing.length > 0) {
     throw new Error(`database is reachable but missing table(s): ${missing.join(', ')} — run \`npm run db:schema\` first.`);
   }
   if (!rows[0].has_type) {
     throw new Error('database is reachable but the schema is out of date (tickets.type) — run `npm run db:schema`.');
+  }
+  if (!rows[0].has_product) {
+    throw new Error('database is reachable but the schema is out of date (tickets.product_id) — run `npm run db:schema`.');
   }
 
   const check = await pool.query(
@@ -110,6 +125,7 @@ type Queryable = pg.Pool | pg.PoolClient;
 const TICKET_COLUMNS = `
   t.id, t.key, t.title, t.description, t.status, t.priority, t.type,
   t.labels, t.created_by, t.updated_by, t.created_at, t.updated_at,
+  t.product_id, prod.name AS product_name,
   feat.feature_key, feat.feature_seq, st.story_key`;
 
 const TICKET_LATERALS = `
@@ -129,7 +145,8 @@ LEFT JOIN LATERAL (
     AND t.type IN ('design_task', 'code_task', 'document_task', 'test_task')
   ORDER BY r.id
   LIMIT 1
-) st ON true`;
+) st ON true
+LEFT JOIN products prod ON prod.id = t.product_id`;
 
 const STAGE_SQL = `('design_task', 'code_task', 'document_task', 'test_task')`;
 
@@ -150,6 +167,8 @@ function mapTicket(row: Row): Ticket {
     feature_key: row.feature_key == null ? null : String(row.feature_key),
     feature_seq: row.feature_seq == null ? null : Number(row.feature_seq),
     story_key: row.story_key == null ? null : String(row.story_key),
+    product_id: row.product_id == null ? null : Number(row.product_id),
+    product_name: row.product_name == null ? null : String(row.product_name),
     created_by: row.created_by === undefined ? 'system' : String(row.created_by),
     updated_by: row.updated_by === undefined ? 'system' : String(row.updated_by),
     created_at: iso(row.created_at as Date | string),
@@ -169,6 +188,8 @@ function toSummary(t: Ticket): TicketSummary {
     feature_key: t.feature_key,
     feature_seq: t.feature_seq,
     story_key: t.story_key,
+    product_id: t.product_id,
+    product_name: t.product_name,
     created_at: t.created_at,
     updated_at: t.updated_at,
   };
@@ -373,11 +394,19 @@ async function insertTicket(db: Queryable, input: CreateTicketInput & { type: Ti
   // rolled back with the transaction.
   const { rows } = await db.query(
     `WITH nid AS (SELECT nextval('tickets_id_seq')::bigint AS id)
-     INSERT INTO tickets (id, key, title, description, status, priority, type, labels, created_by, updated_by)
-     SELECT n.id, 'AGT-' || n.id, $1, $2, 'open', $3, $4, $5, $6, $6
+     INSERT INTO tickets (id, key, title, description, status, priority, type, labels, created_by, updated_by, product_id)
+     SELECT n.id, 'AGT-' || n.id, $1, $2, 'open', $3, $4, $5, $6, $6, $7
      FROM nid n
      RETURNING id`,
-    [input.title, input.description ?? '', input.priority ?? 'medium', input.type, input.labels ?? [], actor],
+    [
+      input.title,
+      input.description ?? '',
+      input.priority ?? 'medium',
+      input.type,
+      input.labels ?? [],
+      actor,
+      input.product ?? null,
+    ],
   );
   const ticket = await readTicketById(db, Number(rows[0].id));
   if (!ticket) throw new RuleError(500, 'db_error', 'ticket was inserted but could not be read back');
@@ -388,8 +417,16 @@ async function insertTicket(db: Queryable, input: CreateTicketInput & { type: Ti
 // Tickets
 // ---------------------------------------------------------------------------
 
+async function assertProduct(db: Queryable, id: number): Promise<void> {
+  const { rows } = await db.query('SELECT 1 FROM products WHERE id = $1', [id]);
+  if (!rows[0]) throw new RuleError(404, 'not_found', `Product ${id} does not exist`);
+}
+
 export async function createTicket(input: CreateTicketInput): Promise<Ticket | CreateStoryResult> {
   const type = input.type ?? 'task';
+  if (input.product != null && type !== 'feature') {
+    throw new RuleError(400, 'invalid_body', 'only a feature can belong to a product');
+  }
   if (type === 'feature' && (input.feature !== undefined || input.depends_on !== undefined)) {
     throw new RuleError(400, 'invalid_relation', 'a feature cannot set feature or depends_on');
   }
@@ -397,6 +434,7 @@ export async function createTicket(input: CreateTicketInput): Promise<Ticket | C
   if (input.feature !== undefined || input.depends_on !== undefined) {
     throw new RuleError(400, 'invalid_relation', 'feature and depends_on are only valid when creating a user story');
   }
+  if (type === 'feature' && input.product != null) await assertProduct(pool, input.product);
   return insertTicket(pool, { ...input, type });
 }
 
@@ -610,6 +648,13 @@ export async function updateTicket(id: number, input: UpdateTicketInput): Promis
       assignments.push(`${column} = $${params.length}`);
     };
 
+    if (input.product !== undefined) {
+      if (ticket.type !== 'feature') {
+        throw new RuleError(400, 'invalid_body', 'only a feature can belong to a product');
+      }
+      if (input.product !== null) await assertProduct(client, input.product);
+      set('product_id', input.product);
+    }
     if (input.status !== undefined) set('status', input.status);
     if (input.title !== undefined) set('title', input.title);
     if (input.description !== undefined) set('description', input.description);
@@ -997,13 +1042,13 @@ interface RankedStory extends Ticket {
   predecessorsClear: boolean;
 }
 
-/**
- * The user story a timed run should continue, or the feature it should close.
- * Rank 0 is a started unit that still has an eligible story. Rank 1 is a feature
- * whose members are all done or cancelled. Rank 2 is unstarted work.
- * Inside a feature: started story, then story priority, then membership seq, then age.
- */
-export async function nextStory(): Promise<StoryNextResult> {
+interface Board {
+  stories: RankedStory[];
+  features: Ticket[];
+}
+
+/** Every user story and every feature. Closed features stay in the board for pin reasons. */
+async function loadBoard(): Promise<Board> {
   const storyResult = await pool.query(
     `SELECT ${TICKET_COLUMNS},
             EXISTS (
@@ -1030,23 +1075,132 @@ export async function nextStory(): Promise<StoryNextResult> {
     `SELECT ${TICKET_COLUMNS}
      FROM tickets t
      ${TICKET_LATERALS}
-     WHERE t.type = 'feature'
-       AND t.status NOT IN ('done', 'cancelled')`,
+     WHERE t.type = 'feature'`,
   );
-
-  const stories: RankedStory[] = storyResult.rows.map((row) => ({
-    ...mapTicket(row),
-    started: row.started === true,
-    predecessorsClear: row.predecessors_clear === true,
-  }));
-  const features = featureResult.rows.map((row) => mapTicket(row));
-  const openFeatureKeys = new Set(features.map((feature) => feature.key));
-
-  const eligible = (story: RankedStory): boolean => {
-    if (isClosed(story.status) || !story.predecessorsClear) return false;
-    if (story.feature_key && !openFeatureKeys.has(story.feature_key)) return false;
-    return true;
+  return {
+    stories: storyResult.rows.map((row) => ({
+      ...mapTicket(row),
+      started: row.started === true,
+      predecessorsClear: row.predecessors_clear === true,
+    })),
+    features: featureResult.rows.map((row) => mapTicket(row)),
   };
+}
+
+function openFeatureKeys(board: Board): Set<string> {
+  return new Set(board.features.filter((feature) => !isClosed(feature.status)).map((feature) => feature.key));
+}
+
+function storyIsEligible(story: RankedStory, openKeys: Set<string>): boolean {
+  if (isClosed(story.status) || !story.predecessorsClear) return false;
+  if (story.feature_key && !openKeys.has(story.feature_key)) return false;
+  return true;
+}
+
+function byInsideFeature(a: RankedStory, b: RankedStory): number {
+  if (a.started !== b.started) return a.started ? -1 : 1;
+  if (PRIO_RANK[a.priority] !== PRIO_RANK[b.priority]) return PRIO_RANK[a.priority] - PRIO_RANK[b.priority];
+  const seqA = a.feature_seq ?? 0;
+  const seqB = b.feature_seq ?? 0;
+  if (seqA !== seqB) return seqA - seqB;
+  if (a.created_at < b.created_at) return -1;
+  if (a.created_at > b.created_at) return 1;
+  return 0;
+}
+
+function featureMembers(featureKey: string, board: Board): { choices: RankedStory[]; allDone: boolean } {
+  const openKeys = openFeatureKeys(board);
+  const members = board.stories.filter((story) => story.feature_key === featureKey);
+  return {
+    choices: members.filter((story) => storyIsEligible(story, openKeys)),
+    allDone: members.length > 0 && members.every((member) => isClosed(member.status)),
+  };
+}
+
+async function blockingPredecessor(storyId: number): Promise<{ key: string; status: string } | null> {
+  const { rows } = await pool.query(
+    `SELECT p.key, p.status
+     FROM ticket_relations r
+     JOIN tickets p ON p.id = r.to_ticket_id AND p.type = 'user_story'
+     WHERE r.from_ticket_id = $1
+       AND p.status NOT IN ('done', 'cancelled')
+     ORDER BY r.seq, r.id
+     LIMIT 1`,
+    [storyId],
+  );
+  return rows[0] ? { key: String(rows[0].key), status: String(rows[0].status) } : null;
+}
+
+/** Why a pin cannot run. Null means the pin is the next unit. */
+async function pinBlock(pin: Ticket, board: Board): Promise<string | null> {
+  if (pin.type !== 'feature' && pin.type !== 'user_story') {
+    return 'only a feature or a user story can be next';
+  }
+  if (isClosed(pin.status)) return `${pin.key} is ${pin.status}`;
+  if (pin.type === 'user_story') {
+    const story = board.stories.find((item) => item.id === pin.id);
+    if (!story || !story.predecessorsClear) {
+      const pred = await blockingPredecessor(pin.id);
+      if (pred) return `${pin.key} cannot be next — waiting on ${pred.key} (${pred.status})`;
+    }
+    const featureKey = story?.feature_key ?? pin.feature_key;
+    if (featureKey) {
+      const feature = board.features.find((item) => item.key === featureKey);
+      if (!feature || isClosed(feature.status)) {
+        return `${featureKey} is ${feature ? feature.status : 'done'}`;
+      }
+    }
+    return null;
+  }
+  const { choices, allDone } = featureMembers(pin.key, board);
+  if (choices.length > 0 || allDone) return null;
+  return `${pin.key} has no story to run`;
+}
+
+/** The unit an eligible pin selects. Inside a feature, started members still win. */
+function pinnedResult(pin: Ticket, board: Board): StoryNextResult | null {
+  if (pin.type === 'user_story') {
+    const story = board.stories.find((item) => item.id === pin.id);
+    if (!story) return null;
+    const feature = story.feature_key
+      ? board.features.find((item) => item.key === story.feature_key) ?? null
+      : null;
+    return { story: toSummary(story), feature: feature ? toSummary(feature) : null, pinned: true };
+  }
+  if (pin.type !== 'feature') return null;
+  const feature = board.features.find((item) => item.id === pin.id) ?? pin;
+  const { choices, allDone } = featureMembers(feature.key, board);
+  if (choices.length > 0) {
+    const chosen = choices.slice().sort(byInsideFeature)[0];
+    return { story: toSummary(chosen), feature: toSummary(feature), pinned: true };
+  }
+  if (allDone) return { story: null, feature: toSummary(feature), close_feature: true, pinned: true };
+  return null;
+}
+
+/**
+ * The user story a timed run should continue, or the feature it should close.
+ * An eligible pin wins ahead of every rank. Otherwise rank 0 is a started unit
+ * that still has an eligible story, rank 1 is a feature whose members are all
+ * done or cancelled, and rank 2 is unstarted work.
+ * Inside a feature: started story, then story priority, then membership seq, then age.
+ */
+export async function nextStory(): Promise<StoryNextResult> {
+  const board = await loadBoard();
+  const pin = await readPin();
+  if (pin) {
+    const reason = await pinBlock(pin, board);
+    if (!reason) {
+      const picked = pinnedResult(pin, board);
+      if (picked) return picked;
+    }
+  }
+  return rankBoard(board);
+}
+
+function rankBoard(board: Board): StoryNextResult {
+  const openKeys = openFeatureKeys(board);
+  const eligible = (story: RankedStory): boolean => storyIsEligible(story, openKeys);
 
   interface Unit {
     rank: number;
@@ -1058,8 +1212,9 @@ export async function nextStory(): Promise<StoryNextResult> {
   }
 
   const units: Unit[] = [];
-  for (const feature of features) {
-    const members = stories.filter((story) => story.feature_key === feature.key);
+  for (const feature of board.features) {
+    if (isClosed(feature.status)) continue;
+    const members = board.stories.filter((story) => story.feature_key === feature.key);
     const choices = members.filter(eligible);
     const started =
       members.some((member) => member.status !== 'open') || members.some((member) => member.started);
@@ -1072,7 +1227,7 @@ export async function nextStory(): Promise<StoryNextResult> {
     units.push({ rank, priority: feature.priority, created_at: feature.created_at, feature, story: null, choices });
   }
 
-  for (const story of stories) {
+  for (const story of board.stories) {
     if (story.feature_key || !eligible(story)) continue;
     units.push({
       rank: story.started ? 0 : 2,
@@ -1099,21 +1254,131 @@ export async function nextStory(): Promise<StoryNextResult> {
   }
   if (!winner.feature && winner.story) return { story: toSummary(winner.story), feature: null };
 
-  const chosen = winner.choices.slice().sort((a, b) => {
-    if (a.started !== b.started) return a.started ? -1 : 1;
-    if (PRIO_RANK[a.priority] !== PRIO_RANK[b.priority]) return PRIO_RANK[a.priority] - PRIO_RANK[b.priority];
-    const seqA = a.feature_seq ?? 0;
-    const seqB = b.feature_seq ?? 0;
-    if (seqA !== seqB) return seqA - seqB;
-    if (a.created_at < b.created_at) return -1;
-    if (a.created_at > b.created_at) return 1;
-    return 0;
-  })[0];
-
+  const chosen = winner.choices.slice().sort(byInsideFeature)[0];
   return {
     story: chosen ? toSummary(chosen) : null,
     feature: winner.feature ? toSummary(winner.feature) : null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Products
+// ---------------------------------------------------------------------------
+
+const PRODUCT_SELECT = `
+  SELECT p.id, p.name, p.description, p.created_at, p.updated_at,
+         (SELECT count(*)::int FROM tickets t WHERE t.product_id = p.id) AS feature_count
+  FROM products p`;
+
+function mapProduct(row: Row): Product {
+  return {
+    id: Number(row.id),
+    name: String(row.name ?? ''),
+    description: row.description === undefined || row.description === null ? '' : String(row.description),
+    feature_count: Number(row.feature_count ?? 0),
+    created_at: iso(row.created_at as Date | string),
+    updated_at: iso(row.updated_at as Date | string),
+  };
+}
+
+function productNameTaken(err: unknown, name: string): never {
+  if (isUniqueViolation(err)) {
+    throw new RuleError(409, 'duplicate_product', `a product named ${name} already exists`);
+  }
+  throw err;
+}
+
+async function readProduct(id: number): Promise<Product | null> {
+  const { rows } = await pool.query(`${PRODUCT_SELECT} WHERE p.id = $1`, [id]);
+  return rows[0] ? mapProduct(rows[0]) : null;
+}
+
+export async function listProducts(): Promise<Product[]> {
+  const { rows } = await pool.query(`${PRODUCT_SELECT} ORDER BY lower(p.name), p.id`);
+  return rows.map(mapProduct);
+}
+
+export async function createProduct(input: CreateProductInput): Promise<Product> {
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO products (name, description) VALUES ($1, $2) RETURNING id`,
+      [input.name, input.description ?? ''],
+    );
+    const product = await readProduct(Number(rows[0].id));
+    if (!product) throw new RuleError(500, 'db_error', 'product was inserted but could not be read back');
+    return product;
+  } catch (err) {
+    productNameTaken(err, input.name);
+  }
+}
+
+export async function updateProduct(id: number, input: UpdateProductInput): Promise<Product | null> {
+  const current = await readProduct(id);
+  if (!current) return null;
+  try {
+    await pool.query(
+      `UPDATE products
+       SET name = COALESCE($2, name),
+           description = COALESCE($3, description),
+           updated_at = now()
+       WHERE id = $1`,
+      [id, input.name ?? null, input.description ?? null],
+    );
+  } catch (err) {
+    productNameTaken(err, input.name ?? current.name);
+  }
+  return readProduct(id);
+}
+
+/** Removes the product. Features that pointed at it become unassigned. */
+export async function deleteProduct(id: number): Promise<boolean> {
+  const { rowCount } = await pool.query('DELETE FROM products WHERE id = $1', [id]);
+  return (rowCount ?? 0) > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Queue pin
+// ---------------------------------------------------------------------------
+
+async function readPin(): Promise<Ticket | null> {
+  const { rows } = await pool.query(
+    `SELECT ${TICKET_COLUMNS}
+     FROM queue_pin q
+     JOIN tickets t ON t.id = q.ticket_id
+     ${TICKET_LATERALS}
+     WHERE q.id = 1`,
+  );
+  return rows[0] ? mapTicket(rows[0]) : null;
+}
+
+export async function getQueue(): Promise<QueueState> {
+  const pin = await readPin();
+  if (!pin) return { ticket: null, eligible: true, reason: null };
+  const reason = await pinBlock(pin, await loadBoard());
+  return { ticket: toSummary(pin), eligible: reason === null, reason };
+}
+
+/** `ref` is a ticket id or AGT-n key. Null clears the pin. */
+export async function setQueue(ref: string | null, updatedBy: string): Promise<QueueState> {
+  let ticketId: number | null = null;
+  if (ref !== null) {
+    const ticket = await findTicket(ref);
+    if (!ticket) throw new RuleError(404, 'not_found', `Ticket ${ref} does not exist`);
+    if (ticket.type !== 'feature' && ticket.type !== 'user_story') {
+      throw new RuleError(400, 'invalid_body', 'only a feature or a user story can be next');
+    }
+    ticketId = ticket.id;
+  }
+  await pool.query(
+    `INSERT INTO queue_pin (id, ticket_id, updated_by)
+     VALUES (1, $1, $2)
+     ON CONFLICT (id) DO UPDATE
+       SET ticket_id = EXCLUDED.ticket_id,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = now()`,
+    [ticketId, updatedBy],
+  );
+  return getQueue();
 }
 
 // ---------------------------------------------------------------------------

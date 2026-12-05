@@ -74,15 +74,29 @@ Specified 2026-12-05. Implemented in the working tree 2026-12-05. Not committed.
 
 **Done when:** met — see handover.md "Done when (Phase 6)". `npm run db:schema` accepts `type: feature` and succeeds twice. Creating a feature returns 201 with no `created` array. Creating a story with `feature` and `depends_on` returns the story, four stages, the membership edge, and a predecessor at seq ≥ 5. The reverse predecessor is 409 `dependency_cycle`. A cross-feature predecessor is 400 `invalid_relation`. `GET /api/tickets/{second story}/next` returns the design stage, not the predecessor story. Marking that story or its feature `done` while the predecessor or a member is open is 409 `blocked_by_dependencies`. On the seed, `GET /api/stories/next` returns the administration page story inside the feature, not the user-table story and not the ungrouped Login page. `npm run next` prints the coder resume for AGT-10, closes an ungrouped story without calling feature `/next`, and closes a feature when every member story is done or cancelled (including in the same firing as the last story). The list shows the feature, its stories, Ungrouped, and Tasks. Two concurrent membership inserts of one story into two features produce one 201 and one 409. A stage on one story of the feature does not `story_busy` a stage on the other.
 
-## Phase 4 — Agent ergonomics (optional, deferred behind Phase 5 and Phase 6)
+## Phase 7 — Products and a queue pin
+
+Specified and implemented in the working tree 2026-12-05. Not committed. The last commit is still `7a5e6d2`.
+
+- [x] `schema.sql`: `products`, `tickets.product_id` (feature only), singleton `queue_pin`. `assertDatabaseReady` requires them
+- [x] Product CRUD and feature `product` on create and PATCH. Stories, stages, and tasks reject `product`
+- [x] `GET`/`PUT /api/queue`. An eligible pin wins `stories/next` (`pinned: true`). A skipped pin falls through to the Phase 6 rank
+- [x] `scripts/run-next.ts` copies `pinned: true`. It still does not launch an agent
+- [x] List filters: product, type (All, Feature, User story, Tasks), and Active as the default status
+- [x] New product form. Feature product select. Make next / Clear next on features and user stories
+- [x] Seed: Admin console on AGT-7, empty Sample game, no pin. `npm run next` still resumes AGT-10
+
+**Done when:** met — see handover.md "Verified 2026-12-05 (Phase 7)". A feature belongs to at most one product. The list opens on open and in-progress tickets. Filtering by product hides ungrouped stories and tasks. A pin on a user story or feature is the next unit, ahead of other started work, and a blocked pin is skipped. The demo seed still resumes AGT-10 with no pin.
+
+## Phase 4 — Agent ergonomics (optional, deferred behind Phase 7)
 
 - [ ] Optional `API_TOKEN` bearer auth on `/api/*` (UI prompts once, stores in localStorage)
-- [ ] `agent-client.ts`: tiny typed client against `stories/next`, ticket `/next`, claim, comment, and close — the Phase 6 JSON (`feature`, `close_feature`, `blocked_by`). Not label polling
+- [ ] `agent-client.ts`: tiny typed client against `stories/next`, ticket `/next`, claim, comment, and close — the Phase 7 JSON (`feature`, `close_feature`, `blocked_by`, `pinned`). Not label polling
 - [ ] SSE `/api/events` endpoint so the UI (and capable agents) get push updates instead of polling
 
 ## Parking lot (explicitly out for now)
 
-- User accounts / roles, multi-project boards, attachments
+- User accounts / roles, per-product agent queues, permissions, attachments
 - A general subtask tree beyond feature → user story → the four stages (nested features, a story under a story, stages that contain tickets)
 - Webhooks to external systems, email/notification integration
 - Anything requiring a JS build step
