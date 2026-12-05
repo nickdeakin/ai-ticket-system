@@ -53,17 +53,20 @@ You are handed a **task key** (and the story key). You do not poll for other wor
 
 5. If this was the last stage (test, and the story's other stages are done):
    PATCH /tickets/<story>  { "status": "done", "updated_by": "<you>" }
+   Do not mark the feature done. The timer script does that.
 
 6. Exit.
 ```
 
 **Where the work happens** is the story description. Stage text only points at the story. There is no repo field.
 
-**Cancelling a story does not cancel its tasks.** A human does that ticket by ticket.
+**Cancelling a story does not cancel its tasks.** Cancelling a feature does not cancel its stories. A human does that ticket by ticket.
 
 ### When a test fails
 
 Post the failures on the test ticket. `PATCH` the stage at fault (usually the code task) back to `open`. `PATCH` your own test ticket back to `open` as well, so the story is not left `in_progress`. Stop. The next run is handed the reopened stage. The story is finished only after a later test run records a clean pass and marks the story `done`.
+
+`all_complete` on a story counts stage tasks only. If `blocked_by` is non-empty, or the story PATCH returns `blocked_by_dependencies`, do not reopen stages and do not close the feature. The script closes the story once the predecessor is done or cancelled.
 
 ---
 
@@ -71,22 +74,23 @@ Post the failures on the test ticket. `PATCH` the stage at fault (usually the co
 
 A timer calls these before it starts you. You normally do not need to call them yourself.
 
-`GET /stories/next` → `{ "story": { ...summary } | null }`
+`GET /stories/next` → `{ "story": { ...summary } | null, "feature": { ...summary } | null }`
 
-`story` is `null` when every user story is `done` or `cancelled`. Otherwise the server prefers a story that has already started (any stage is not `open`), then higher priority, then older.
+`story` and `feature` are both `null` when nothing is eligible. `close_feature: true` means every member story is done or cancelled and the feature itself is still open. The script marks that feature `done` and stops. Otherwise the server prefers a started feature, or a started ungrouped story, ahead of unstarted work. Inside a feature it prefers a started story, then higher priority, then membership order. A story whose predecessor is not done or cancelled is not selected.
 
 `GET /tickets/<story>/next`
 
 ```json
 { "ticket": { "...story summary..." },
-  "in_progress": [ "...targets currently in_progress..." ],
-  "next": { "...first depends_on target that is not done or cancelled..." },
-  "all_complete": false }
+  "in_progress": [ "...stage tasks currently in_progress..." ],
+  "next": { "...first stage task that is not done or cancelled..." },
+  "all_complete": false,
+  "blocked_by": [] }
 ```
 
-`next` is ordered by `seq` (design, code, document, test on a story). If that task is already `in_progress`, it is both `next` and listed in `in_progress`: resume it. If `in_progress` contains a **different** ticket, stop.
+`next` is ordered by `seq` among the stage tasks (design, code, document, test). Predecessor stories are listed in `blocked_by`, not in `next`. If `blocked_by` is non-empty, stop. If that task is already `in_progress`, it is both `next` and listed in `in_progress`: resume it. If `in_progress` contains a **different** ticket, stop.
 
-`all_complete` and `next: null` means the story can be marked `done`.
+`all_complete` and `next: null` means the stage tasks are finished and the story can be marked `done`. `all_complete` counts stage tasks only.
 
 ---
 
@@ -104,17 +108,18 @@ A timer calls these before it starts you. You normally do not need to call them 
 | --- | --- |
 | `status` | `open`, `in_progress`, `done`, or `cancelled`. Repeatable. |
 | `label` | Tickets whose `labels` include this string. |
-| `type` | One of `task`, `user_story`, `design_task`, `code_task`, `document_task`, `test_task`. |
+| `type` | One of `task`, `user_story`, `feature`, `design_task`, `code_task`, `document_task`, `test_task`. |
 | `limit` | Default 50, maximum 200. |
 
 ```json
-{ "tickets": [ { "id": 9, "key": "AGT-9", "title": "Code: Login page",
+{ "tickets": [ { "id": 10, "key": "AGT-10", "title": "Code: Add administration page",
                  "status": "in_progress", "priority": "medium", "type": "code_task",
-                 "labels": ["login"], "created_at": "...", "updated_at": "..." } ],
+                 "labels": ["admin"], "feature_key": null, "feature_seq": null,
+                 "story_key": "AGT-8", "created_at": "...", "updated_at": "..." } ],
   "total": 1 }
 ```
 
-Ordered by priority (`high`, `medium`, `low`), then oldest. Summaries omit `description`, comments, and relations.
+Ordered by priority (`high`, `medium`, `low`), then oldest. Summaries omit `description`, comments, and relations. `story_key` is set on a stage task. `feature_key` and `feature_seq` are set when a feature depends on that ticket.
 
 ### `POST /tickets`
 
@@ -125,11 +130,11 @@ Ordered by priority (`high`, `medium`, `low`), then oldest. Summaries omit `desc
 
 `type` defaults to `task`. → **201** the ticket, status `open`.
 
-`"type": "user_story"` also creates the four stage tasks and the dependency edges, in one transaction. The 201 body is the story plus `created` (the four tasks, design then code then document then test). `type` cannot be changed later.
+`"type": "feature"` creates one ticket and no stories. `"type": "user_story"` also creates the four stage tasks and the dependency edges, in one transaction. Optional `feature` (an id or a key) puts the story in that feature. Optional `depends_on` (an array of story ids or keys) makes this story wait on those stories. The 201 body is the story plus `created` (the four tasks, design then code then document then test). `type` cannot be changed later.
 
 ### `GET /tickets/:idOrKey`
 
-The ticket, plus `relations` and `comments`.
+The ticket, plus `relations` and `comments`. A feature also includes `stories` (each member, its predecessors, and how many of its stages are done or cancelled).
 
 ```json
 { "key": "AGT-9", "type": "code_task", "description": "...", "status": "in_progress",
@@ -141,7 +146,7 @@ A relation is either `depends_on` (this ticket waits on `ticket`) or `dependent`
 
 ### `PATCH /tickets/:idOrKey`
 
-Any non-empty subset of `status`, `title`, `description`, `priority`, `labels`, `updated_by`. Sending `type` → **400** `invalid_type`.
+Any non-empty subset of `status`, `title`, `description`, `priority`, `labels`, `updated_by`. Sending `type` → **400** `invalid_type`. Sending `feature` or `depends_on` → **400** `invalid_body`. Change membership and story dependencies with the relations routes.
 
 Two gates:
 
@@ -174,11 +179,11 @@ Two gates:
 
 ## 5. Fields
 
-**Ticket:** `id`, `key` (`AGT-<id>`), `title`, `description`, `status` (`open`, `in_progress`, `done`, `cancelled`), `priority` (`low`, `medium`, `high`), `type` (the six values above), `labels` (string array, free-form tags), `created_by`, `updated_by`, `created_at`, `updated_at`.
+**Ticket:** `id`, `key` (`AGT-<id>`), `title`, `description`, `status` (`open`, `in_progress`, `done`, `cancelled`), `priority` (`low`, `medium`, `high`), `type` (`task`, `user_story`, `feature`, `design_task`, `code_task`, `document_task`, `test_task`), `labels` (string array, free-form tags), `feature_key`, `feature_seq`, `story_key`, `created_by`, `updated_by`, `created_at`, `updated_at`.
 
 **Comment:** `id`, `ticket_id`, `author`, `body`, `created_at`.
 
-A `user_story` is a container. It stays `open` until its stages are done; the run that finishes the last stage sets it to `done`.
+A `user_story` is a container. It stays `open` until its stages are done; the run that finishes the last stage sets it to `done`. A `feature` groups those stories. The script sets the feature to `done` when every member story is done or cancelled.
 
 Standalone `type: task` tickets have no pipeline. Label filtering (`?status=open&label=...`) still works for those.
 
@@ -195,10 +200,13 @@ Standalone `type: task` tickets have no pipeline. Label filtering (`?status=open
 | 400 | `invalid_body` | Fix the request. Retry once. |
 | 400 | `invalid_status` | Use a real status. |
 | 400 | `invalid_type` | Use a real type. `type` cannot be patched. |
+| 400 | `invalid_relation` | The relation is not allowed. Fix the request. Do not retry in a loop. |
 | 404 | `not_found` | That ticket or relation is gone. Stop. |
-| 409 | `blocked_by_dependencies` | Previous stage is not done or cancelled. Stop. |
+| 409 | `blocked_by_dependencies` | A dependency is not done or cancelled. Stop. |
 | 409 | `story_busy` | Another task on this story is in progress. Stop. |
 | 409 | `duplicate_relation` | That edge already exists. |
+| 409 | `invalid_relation` | The story already belongs to a feature, or a move or detach still has a story dependency. Fix the request. Do not retry in a loop. |
+| 409 | `dependency_cycle` | That dependency would cycle. Fix the request. Do not retry in a loop. |
 | 500 | `db_error` | Back off and retry a few times, then stop. |
 
 ---
@@ -216,4 +224,5 @@ Standalone `type: task` tickets have no pipeline. Label filtering (`?status=open
 - Don't walk the rest of the pipeline in this run. Context is about 60k; the next firing takes the next stage.
 - Don't edit or delete comments. Add another comment.
 - Don't retry a 409 in a loop.
+- Don't mark a feature done. The timer script does that.
 - Don't cancel someone else's in-progress task. The tester's reopen is the exception.

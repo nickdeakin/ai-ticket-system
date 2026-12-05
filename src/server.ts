@@ -9,6 +9,7 @@ import {
   deleteRelation,
   findTicket,
   listComments,
+  listFeatureStories,
   listRelations,
   listTickets,
   nextStory,
@@ -70,6 +71,27 @@ function requireTarget(value: unknown): string {
   if (typeof value === 'number' && Number.isInteger(value)) return String(value);
   if (typeof value === 'string' && value.trim() !== '') return value.trim();
   badRequest('target must be a ticket id or AGT-n key');
+}
+
+/** Optional id or key. Absent stays absent. A blank string is rejected. */
+function optionalRef(value: unknown, field: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === 'number' && Number.isInteger(value)) return String(value);
+  if (typeof value === 'string' && value.trim() !== '') return value.trim();
+  badRequest(`${field} must be a ticket id or AGT-n key`);
+}
+
+function optionalDependsOn(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) badRequest('depends_on must be an array');
+  if (value.length > 50) badRequest('depends_on cannot list more than 50 tickets');
+  const refs = value.map((item, index) => {
+    if (typeof item === 'number' && Number.isInteger(item)) return String(item);
+    if (typeof item === 'string' && item.trim() !== '') return item.trim();
+    badRequest(`depends_on[${index}] must be a ticket id or AGT-n key`);
+  });
+  if (new Set(refs).size !== refs.length) badRequest('depends_on contains a duplicate');
+  return refs;
 }
 
 function requireNonEmptyString(value: unknown, field: string): string {
@@ -154,6 +176,8 @@ app.post('/api/tickets', async (req, res) => {
   }
   if (body.labels !== undefined) input.labels = optionalLabels(body.labels);
   if (body.created_by !== undefined) input.created_by = requireNonEmptyString(body.created_by, 'created_by');
+  if (body.feature !== undefined) input.feature = optionalRef(body.feature, 'feature');
+  if (body.depends_on !== undefined) input.depends_on = optionalDependsOn(body.depends_on);
   if (body.type !== undefined) {
     if (!isType(body.type)) badRequest(`type must be one of ${TICKET_TYPES.join(', ')}`, 'invalid_type');
     input.type = body.type;
@@ -166,6 +190,11 @@ app.get('/api/tickets/:idOrKey', async (req, res) => {
   const ticket = await findTicket(req.params.idOrKey);
   if (!ticket) notFound(req.params.idOrKey);
   const [comments, relations] = await Promise.all([listComments(ticket.id, null), listRelations(ticket.id)]);
+  if (ticket.type === 'feature') {
+    const stories = await listFeatureStories(ticket.id);
+    res.json({ ...ticket, relations, comments, stories });
+    return;
+  }
   res.json({ ...ticket, relations, comments });
 });
 
@@ -196,6 +225,10 @@ app.post('/api/tickets/:idOrKey/relations', async (req, res) => {
     }
     input.seq = body.seq;
   }
+  if ('move' in body) {
+    if (typeof body.move !== 'boolean') badRequest('move must be a boolean');
+    input.move = body.move;
+  }
 
   res.status(201).json(await createRelation(ticket.id, input));
 });
@@ -219,6 +252,9 @@ app.patch('/api/tickets/:idOrKey', async (req, res) => {
 
   const body = (req.body ?? {}) as Record<string, unknown>;
   if ('type' in body) badRequest('type cannot be changed', 'invalid_type');
+  if ('feature' in body || 'depends_on' in body) {
+    badRequest("feature cannot be changed with PATCH; change the feature's depends_on relation");
+  }
   const input: UpdateTicketInput = {};
 
   if (body.status !== undefined) {

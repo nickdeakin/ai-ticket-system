@@ -1,13 +1,15 @@
 /**
  * Seeds demo data for a local showcase.
  *
- * Idempotent by wipe-and-reseed: deletes ALL tickets and comments, then inserts
- * a fixed demo set with stable ids/keys (AGT-1 … AGT-11) and resets the
- * sequences, so running it twice always yields the same demo. It destroys any
- * existing data — use only on a local demo database.
+ * Idempotent by wipe-and-reseed: deletes ALL tickets, comments, and relations,
+ * then inserts a fixed demo set with stable ids/keys (AGT-1 … AGT-22) and
+ * resets the sequences. Running it twice yields the same demo. It destroys
+ * any existing data — use only on a local demo database.
  *
- * AGT-1…6 are generic tasks. AGT-7 is a user story mid-pipeline: design done,
- * code in progress (the resume case for `GET /api/stories/next`).
+ * AGT-1…6 are generic tasks. AGT-7 is the administration feature. Its page
+ * story (AGT-8) is mid-pipeline: design done, code in progress. The user-table
+ * story (AGT-13) waits on that page. AGT-18 is an ungrouped Login page story
+ * with higher priority that has not started.
  *
  * Usage: npm run seed   (run `npm run db:schema` first if the tables are missing)
  */
@@ -30,14 +32,25 @@ try {
 
 const hoursAgo = (h: number): Date => new Date(Date.now() - h * 3_600_000);
 
+type Status = 'open' | 'in_progress' | 'done' | 'cancelled';
+type Priority = 'low' | 'medium' | 'high';
+type TicketType =
+  | 'task'
+  | 'feature'
+  | 'user_story'
+  | 'design_task'
+  | 'code_task'
+  | 'document_task'
+  | 'test_task';
+
 type SeedComment = { id: number; ticket_id: number; author: string; body: string; created_at: Date };
 type SeedTicket = {
   id: number;
   title: string;
   description: string;
-  status: 'open' | 'in_progress' | 'done' | 'cancelled';
-  priority: 'low' | 'medium' | 'high';
-  type: 'task' | 'user_story' | 'design_task' | 'code_task' | 'document_task' | 'test_task';
+  status: Status;
+  priority: Priority;
+  type: TicketType;
   labels: string[];
   created_by: string;
   updated_by: string;
@@ -45,8 +58,59 @@ type SeedTicket = {
   updated_at: Date;
 };
 
-// The demo set mirrors the agent workflow from docs/design.md: humans create,
-// agents claim (in_progress), comment results, and close.
+const STAGE_NAMES = ['design', 'code', 'document', 'test'] as const;
+const STAGE_TYPES = ['design_task', 'code_task', 'document_task', 'test_task'] as const;
+const STAGE_TITLES = ['Design', 'Code', 'Document', 'Test'] as const;
+
+function stageDescription(storyId: number, position: number): string {
+  const name = STAGE_NAMES[position - 1];
+  return (
+    `Stage ${position} of 4 (${name}) for AGT-${storyId}.\n` +
+    `Read the story description on AGT-${storyId} for the project to change and what done looks like.`
+  );
+}
+
+/** Four stage tickets starting at `startId`, in design → code → document → test order. */
+function stages(input: {
+  startId: number;
+  storyId: number;
+  storyTitle: string;
+  statuses: [Status, Status, Status, Status];
+  priority: Priority;
+  labels: string[];
+  created_at: Date;
+  updated_at: Date[];
+  updated_by: string[];
+}): SeedTicket[] {
+  return STAGE_TYPES.map((type, i) => ({
+    id: input.startId + i,
+    title: `${STAGE_TITLES[i]}: ${input.storyTitle}`,
+    description: stageDescription(input.storyId, i + 1),
+    status: input.statuses[i],
+    priority: input.priority,
+    type,
+    labels: input.labels,
+    created_by: 'nick',
+    updated_by: input.updated_by[i],
+    created_at: input.created_at,
+    updated_at: input.updated_at[i],
+  }));
+}
+
+/** Story depends on its four stages (seq 1–4). Each later stage waits on the one before it. */
+function pipeline(storyId: number, firstStageId: number): { from: number; to: number; seq: number }[] {
+  const edges = [];
+  for (let i = 0; i < 4; i++) edges.push({ from: storyId, to: firstStageId + i, seq: i + 1 });
+  for (let i = 1; i < 4; i++) edges.push({ from: firstStageId + i, to: firstStageId + i - 1, seq: 1 });
+  return edges;
+}
+
+const admin = ['admin'];
+const login = ['login'];
+const pageTitle = 'Add administration page';
+const tableTitle = 'Add user table to administration page';
+const loginTitle = 'Login page';
+
 const tickets: SeedTicket[] = [
   {
     id: 1,
@@ -128,79 +192,96 @@ const tickets: SeedTicket[] = [
   },
   {
     id: 7,
-    title: 'Login page',
+    title: 'Add administration section',
+    description:
+      'Administration section for operators. Stories under this feature are the page, then the user table on that page.',
+    status: 'open',
+    priority: 'medium',
+    type: 'feature',
+    labels: admin,
+    created_by: 'nick',
+    updated_by: 'nick',
+    created_at: hoursAgo(10),
+    updated_at: hoursAgo(10),
+  },
+  {
+    id: 8,
+    title: pageTitle,
+    description:
+      'Project: ~/projects/admin\n' +
+      'Done looks like: a heading, an empty main region, a short README, and a route test.',
+    status: 'open',
+    priority: 'medium',
+    type: 'user_story',
+    labels: admin,
+    created_by: 'nick',
+    updated_by: 'nick',
+    created_at: hoursAgo(9.5),
+    updated_at: hoursAgo(1),
+  },
+  ...stages({
+    startId: 9,
+    storyId: 8,
+    storyTitle: pageTitle,
+    statuses: ['done', 'in_progress', 'open', 'open'],
+    priority: 'medium',
+    labels: admin,
+    created_at: hoursAgo(9.5),
+    updated_at: [hoursAgo(8), hoursAgo(1), hoursAgo(9.5), hoursAgo(9.5)],
+    updated_by: ['agent:designer', 'agent:coder', 'nick', 'nick'],
+  }),
+  {
+    id: 13,
+    title: tableTitle,
+    description:
+      'Project: ~/projects/admin\n' +
+      'Done looks like: a user table on the administration page, with one row per user.',
+    status: 'open',
+    priority: 'medium',
+    type: 'user_story',
+    labels: admin,
+    created_by: 'nick',
+    updated_by: 'nick',
+    created_at: hoursAgo(9),
+    updated_at: hoursAgo(9),
+  },
+  ...stages({
+    startId: 14,
+    storyId: 13,
+    storyTitle: tableTitle,
+    statuses: ['open', 'open', 'open', 'open'],
+    priority: 'medium',
+    labels: admin,
+    created_at: hoursAgo(9),
+    updated_at: [hoursAgo(9), hoursAgo(9), hoursAgo(9), hoursAgo(9)],
+    updated_by: ['nick', 'nick', 'nick', 'nick'],
+  }),
+  {
+    id: 18,
+    title: loginTitle,
     description:
       'Project: ~/projects/login-page\n' +
       'Done looks like: a login page with email and password fields, a short README, and tests covering the happy path and a rejected password.',
     status: 'open',
-    priority: 'medium',
+    priority: 'high',
     type: 'user_story',
-    labels: ['login'],
+    labels: login,
     created_by: 'nick',
     updated_by: 'nick',
-    created_at: hoursAgo(12),
-    updated_at: hoursAgo(1),
+    created_at: hoursAgo(6),
+    updated_at: hoursAgo(6),
   },
-  {
-    id: 8,
-    title: 'Design: Login page',
-    description:
-      'Stage 1 of 4 (design) for AGT-7.\n' +
-      'Read the story description on AGT-7 for the project to change and what done looks like.',
-    status: 'done',
-    priority: 'medium',
-    type: 'design_task',
-    labels: ['login'],
-    created_by: 'nick',
-    updated_by: 'agent:designer',
-    created_at: hoursAgo(12),
-    updated_at: hoursAgo(8),
-  },
-  {
-    id: 9,
-    title: 'Code: Login page',
-    description:
-      'Stage 2 of 4 (code) for AGT-7.\n' +
-      'Read the story description on AGT-7 for the project to change and what done looks like.',
-    status: 'in_progress',
-    priority: 'medium',
-    type: 'code_task',
-    labels: ['login'],
-    created_by: 'nick',
-    updated_by: 'agent:coder',
-    created_at: hoursAgo(12),
-    updated_at: hoursAgo(1),
-  },
-  {
-    id: 10,
-    title: 'Document: Login page',
-    description:
-      'Stage 3 of 4 (document) for AGT-7.\n' +
-      'Read the story description on AGT-7 for the project to change and what done looks like.',
-    status: 'open',
-    priority: 'medium',
-    type: 'document_task',
-    labels: ['login'],
-    created_by: 'nick',
-    updated_by: 'nick',
-    created_at: hoursAgo(12),
-    updated_at: hoursAgo(12),
-  },
-  {
-    id: 11,
-    title: 'Test: Login page',
-    description:
-      'Stage 4 of 4 (test) for AGT-7.\n' +
-      'Read the story description on AGT-7 for the project to change and what done looks like.',
-    status: 'open',
-    priority: 'medium',
-    type: 'test_task',
-    labels: ['login'],
-    created_by: 'nick',
-    updated_by: 'nick',
-    created_at: hoursAgo(12),
-    updated_at: hoursAgo(12),
-  },
+  ...stages({
+    startId: 19,
+    storyId: 18,
+    storyTitle: loginTitle,
+    statuses: ['open', 'open', 'open', 'open'],
+    priority: 'high',
+    labels: login,
+    created_at: hoursAgo(6),
+    updated_at: [hoursAgo(6), hoursAgo(6), hoursAgo(6), hoursAgo(6)],
+    updated_by: ['nick', 'nick', 'nick', 'nick'],
+  }),
 ];
 
 const comments: SeedComment[] = [
@@ -210,29 +291,27 @@ const comments: SeedComment[] = [
   { id: 4, ticket_id: 6, author: 'nick', body: 'Dropping this — the docs are already Markdown. My mistake.', created_at: hoursAgo(96) },
   {
     id: 5,
-    ticket_id: 8,
+    ticket_id: 9,
     author: 'agent:designer',
-    body: 'Spec: one form, email + password, submit posts to /login. Errors sit under the fields. No account-creation link in this story.',
+    body: 'Spec: one administration page, a heading, and an empty main region. No user table in this story. The route is /admin.',
     created_at: hoursAgo(8),
   },
   {
     id: 6,
-    ticket_id: 9,
+    ticket_id: 10,
     author: 'agent:coder',
-    body: 'Claimed. Form markup is in place; the submit handler and the error states are not done yet.',
+    body: 'Claimed. The /admin route and the heading render. The empty main region is not in place yet.',
     created_at: hoursAgo(1),
   },
 ];
 
-/** Story depends on the four stages (seq 1–4); each stage waits on the previous one. */
 const relations: { from: number; to: number; seq: number }[] = [
   { from: 7, to: 8, seq: 1 },
-  { from: 7, to: 9, seq: 2 },
-  { from: 7, to: 10, seq: 3 },
-  { from: 7, to: 11, seq: 4 },
-  { from: 9, to: 8, seq: 1 },
-  { from: 10, to: 9, seq: 1 },
-  { from: 11, to: 10, seq: 1 },
+  { from: 7, to: 13, seq: 2 },
+  ...pipeline(8, 9),
+  ...pipeline(13, 14),
+  { from: 13, to: 8, seq: 5 },
+  ...pipeline(18, 19),
 ];
 
 try {
@@ -284,9 +363,9 @@ try {
   await client.end();
 }
 
-const byStatus = (s: SeedTicket['status']): number => tickets.filter((t) => t.status === s).length;
+const byStatus = (s: Status): number => tickets.filter((t) => t.status === s).length;
 console.log(
   `[seed] wiped and re-seeded: ${tickets.length} tickets ` +
     `(${byStatus('open')} open, ${byStatus('in_progress')} in_progress, ${byStatus('done')} done, ${byStatus('cancelled')} cancelled), ` +
-    `${comments.length} comments.`,
+    `${comments.length} comments, ${relations.length} relations.`,
 );

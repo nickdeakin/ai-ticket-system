@@ -32,6 +32,7 @@
           <label>Type
             <select id="f-type">
               <option value="task" selected>Task</option>
+              <option value="feature">Feature</option>
               <option value="user_story">User story</option>
               <option value="design_task">Design task</option>
               <option value="code_task">Code task</option>
@@ -53,8 +54,11 @@
             <input id="f-name" placeholder="optional — attributes your changes" />
           </label>
         </div>
-        <p id="f-type-hint" class="hint hidden">This will also create its design, code, document and test tasks.</p>
-        <p class="hint">Labels let agents filter for their own work, e.g. <code>summarizer</code>. A user story is a small feature: the server creates its four stage tasks. Your name is saved in this browser and used for tickets, comments and status changes you make.</p>
+        <p id="f-type-hint" class="hint hidden"></p>
+        <label id="f-feature-label" class="hidden">Feature
+          <select id="f-feature"></select>
+        </label>
+        <p class="hint">Labels let agents filter for their own work, e.g. <code>summarizer</code>. A feature groups user stories. Each user story creates its four stage tasks. Your name is saved in this browser and used for tickets, comments and status changes you make.</p>
         <div class="form-actions">
           <button type="submit" class="btn primary">Create ticket</button>
           <button type="button" class="btn" id="cancel-new-ticket">Cancel</button>
@@ -106,9 +110,51 @@
           <div id="d-description" class="description empty"></div>
         </div>
 
+        <section id="d-stories" class="card stories hidden">
+          <h2>Stories</h2>
+          <p class="hint stories-hint">Order is the sequence number. A dependency is separate. The timer will not start a story until the stories it depends on are done or cancelled. A started story finishes before an earlier one that has not started.</p>
+          <div id="d-stories-body"></div>
+          <p id="d-stories-empty" class="empty hidden">No stories yet — add one below.</p>
+          <form id="add-story-form" class="story-form" autocomplete="off">
+            <label>Title *
+              <input id="s-title" required maxlength="200" placeholder="A small story in this feature" />
+            </label>
+            <label>Description
+              <textarea id="s-desc" rows="3" placeholder="Project path and what done looks like"></textarea>
+            </label>
+            <div class="form-row">
+              <label>Priority
+                <select id="s-priority">
+                  <option value="low">Low</option>
+                  <option value="medium" selected>Medium</option>
+                  <option value="high">High</option>
+                </select>
+              </label>
+              <label>Depends on
+                <select id="s-depends">
+                  <option value="">None</option>
+                </select>
+              </label>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn primary">Add story</button>
+            </div>
+          </form>
+        </section>
+
         <section id="d-relations" class="card relations hidden">
           <h2>Relations</h2>
           <div id="d-relation-body"></div>
+          <form id="story-dep-form" class="story-form hidden" autocomplete="off">
+            <label>Depends on another story
+              <select id="story-dep-target">
+                <option value="">Choose a story</option>
+              </select>
+            </label>
+            <div class="form-actions">
+              <button type="submit" class="btn">Add dependency</button>
+            </div>
+          </form>
         </section>
 
         <section class="card comments">
@@ -138,12 +184,14 @@
     const STATUS_LABELS = { open: 'Open', in_progress: 'In progress', done: 'Done', cancelled: 'Cancelled' };
     const TYPE_LABELS = {
       task: 'Task',
+      feature: 'Feature',
       user_story: 'Story',
       design_task: 'Design',
       code_task: 'Code',
       document_task: 'Document',
       test_task: 'Test',
     };
+    const PRIO = { high: 0, medium: 1, low: 2 };
     const STAGE_TYPES = ['design_task', 'code_task', 'document_task', 'test_task'];
     const NAME_KEY = 'ticket-system:name';
 
@@ -154,6 +202,7 @@
       tickets: [],             // summaries from the last list fetch
       total: 0,                // unfiltered total reported by the API
       detail: null,            // full ticket (incl. comments) for the detail view
+      storyCandidates: [],     // user stories offered on the dependency form
       detailTicketId: null,    // guards comment-list resets across tickets
       commentIds: new Set(),   // comment ids already rendered in the detail view
       lastListSig: null,       // JSON signature of the last rendered list (avoids flicker)
@@ -297,11 +346,100 @@
       const data = await api('/tickets?limit=200');
       state.tickets = data.tickets;
       state.total = data.total;
+      if (!$('#new-ticket-form').classList.contains('hidden')) fillFeatureSelect();
       renderList();
     }
 
+    function byPrioThenAge(a, b) {
+      return (PRIO[a.priority] - PRIO[b.priority]) || String(a.created_at).localeCompare(String(b.created_at));
+    }
+
+    function statusMatch(ticket) {
+      return state.filter === 'all' || ticket.status === state.filter;
+    }
+
+    /** Group one list payload into features, ungrouped stories, and loose tasks. */
+    function buildBoard(tickets) {
+      const stories = tickets.filter((t) => t.type === 'user_story');
+      const stages = tickets.filter((t) => STAGE_TYPES.includes(t.type));
+      const features = tickets.filter((t) => t.type === 'feature').sort(byPrioThenAge);
+      const tasks = tickets.filter((t) => t.type === 'task').sort(byPrioThenAge);
+
+      const stagesByStory = new Map();
+      const orphanStages = [];
+      for (const stage of stages) {
+        if (!stage.story_key) { orphanStages.push(stage); continue; }
+        if (!stagesByStory.has(stage.story_key)) stagesByStory.set(stage.story_key, []);
+        stagesByStory.get(stage.story_key).push(stage);
+      }
+      orphanStages.sort(byPrioThenAge);
+
+      const members = new Map();
+      const ungrouped = [];
+      for (const story of stories) {
+        if (story.feature_key) {
+          if (!members.has(story.feature_key)) members.set(story.feature_key, []);
+          members.get(story.feature_key).push(story);
+        } else {
+          ungrouped.push(story);
+        }
+      }
+      for (const list of members.values()) {
+        list.sort((a, b) => (a.feature_seq ?? 0) - (b.feature_seq ?? 0) || String(a.created_at).localeCompare(String(b.created_at)));
+      }
+      ungrouped.sort(byPrioThenAge);
+
+      const present = new Set(features.map((f) => f.key));
+      const syntheticFeatures = [];
+      for (const key of members.keys()) {
+        if (!present.has(key)) syntheticFeatures.push(syntheticTicket(key, 'feature'));
+      }
+
+      const storyKeys = new Set(stories.map((s) => s.key));
+      const syntheticStories = [];
+      for (const key of stagesByStory.keys()) {
+        if (!storyKeys.has(key)) syntheticStories.push(syntheticTicket(key, 'user_story'));
+      }
+
+      return { features, syntheticFeatures, members, stagesByStory, ungrouped, syntheticStories, tasks, orphanStages };
+    }
+
+    function syntheticTicket(key, type) {
+      return {
+        key, title: key, type, synthetic: true, status: 'open', priority: 'medium', labels: [],
+        feature_key: null, feature_seq: null, story_key: null, created_at: '', updated_at: '',
+      };
+    }
+
+    function storyVisible(story, board) {
+      const stages = board.stagesByStory.get(story.key) || [];
+      if (story.synthetic) return state.filter === 'all' || stages.some(statusMatch);
+      return statusMatch(story) || stages.some(statusMatch);
+    }
+
+    function storyChips(story, board) {
+      const stages = board.stagesByStory.get(story.key) || [];
+      const complete = stages.filter((s) => s.status === 'done' || s.status === 'cancelled').length;
+      const active = stages.find((s) => s.status === 'in_progress');
+      const chips = [chip('pipeline-chip', `${complete}/${stages.length}`)];
+      if (active) chips.push(chip('progress-chip', `${TYPE_LABELS[active.type] || active.type} in progress`));
+      return chips;
+    }
+
+    function featureChips(feature, board) {
+      const kids = board.members.get(feature.key) || [];
+      const busy = kids.some((story) => (board.stagesByStory.get(story.key) || []).some((s) => s.status === 'in_progress'));
+      return busy ? [chip('progress-chip', 'work in progress')] : [];
+    }
+
+    function chip(className, text) {
+      const node = el('span', { class: `chip ${className}` }, text);
+      if (state.total > state.tickets.length) node.title = 'Stage list may be incomplete';
+      return node;
+    }
+
     function renderList() {
-      // Tab counts: "All" uses the API total; per-status from what we fetched.
+      // Tab counts still include every ticket, including stages that are not rows.
       const counts = { all: state.total, open: 0, in_progress: 0, done: 0, cancelled: 0 };
       for (const t of state.tickets) counts[t.status] = (counts[t.status] || 0) + 1;
       for (const [value, { button, count }] of tabButtons) {
@@ -309,23 +447,54 @@
         count.textContent = String(counts[value] ?? 0);
       }
 
-      const visible = state.filter === 'all' ? state.tickets : state.tickets.filter((t) => t.status === state.filter);
-      const rows = $('#ticket-rows');
+      const board = buildBoard(state.tickets);
+      const nodes = [];
+      const sig = [];
 
-      // Rebuild only when the data actually changed; otherwise just refresh
-      // the relative timestamps so rows don't flicker under the cursor.
-      const sig = JSON.stringify(visible);
-      if (sig !== state.lastListSig) {
-        state.lastListSig = sig;
-        rows.replaceChildren(...visible.map(renderRow));
+      const pushTicket = (ticket, className, chips) => {
+        nodes.push(renderRow(ticket, className, chips));
+        sig.push([className, ticket.key, ticket.title, ticket.status, ticket.priority, ticket.feature_seq ?? '', chips.map((c) => c.textContent).join('|'), ticket.updated_at]);
+      };
+      const pushSection = (label) => {
+        nodes.push(el('tr', { class: 'section-header' }, el('td', { colspan: '7' }, label)));
+        sig.push(['section', label]);
+      };
+
+      const pushFeature = (feature) => {
+        const kids = (board.members.get(feature.key) || []).filter((story) => storyVisible(story, board));
+        const visible = feature.synthetic ? kids.length > 0 : statusMatch(feature) || kids.length > 0;
+        if (!visible) return;
+        pushTicket(feature, 'row row-feature', featureChips(feature, board));
+        for (const story of kids) pushTicket(story, 'row row-child', storyChips(story, board));
+      };
+      for (const feature of board.features) pushFeature(feature);
+      for (const feature of board.syntheticFeatures) pushFeature(feature);
+
+      const looseStories = [...board.ungrouped, ...board.syntheticStories].filter((story) => storyVisible(story, board));
+      if (looseStories.length > 0) {
+        pushSection('Ungrouped');
+        for (const story of looseStories) pushTicket(story, 'row', storyChips(story, board));
+      }
+
+      const looseTasks = [...board.tasks, ...board.orphanStages].filter(statusMatch).sort(byPrioThenAge);
+      if (looseTasks.length > 0) {
+        pushSection('Tasks');
+        for (const task of looseTasks) pushTicket(task, 'row', []);
+      }
+
+      const rows = $('#ticket-rows');
+      const signature = JSON.stringify(sig);
+      if (signature !== state.lastListSig) {
+        state.lastListSig = signature;
+        rows.replaceChildren(...nodes);
       } else {
         for (const tr of rows.children) refreshRelTime(tr);
       }
 
-      $('#ticket-table').classList.toggle('hidden', visible.length === 0);
+      $('#ticket-table').classList.toggle('hidden', nodes.length === 0);
       const empty = $('#list-empty');
-      empty.classList.toggle('hidden', visible.length > 0);
-      if (visible.length === 0) {
+      empty.classList.toggle('hidden', nodes.length > 0);
+      if (nodes.length === 0) {
         empty.textContent = state.tickets.length === 0
           ? 'No tickets yet — create the first one.'
           : `No ${STATUS_LABELS[state.filter].toLowerCase()} tickets.`;
@@ -333,17 +502,21 @@
       $('#list-truncated').classList.toggle('hidden', state.total <= state.tickets.length);
     }
 
-    function renderRow(t) {
-      const tr = el('tr', { class: 'row', onclick: () => (location.hash = `#/ticket/${enc(t.key)}`) },
+    function renderRow(t, className, chips) {
+      const titleBits = [el('span', { class: 'title-text' }, t.title), ...chips];
+      const tr = el('tr', { class: className, onclick: () => (location.hash = `#/ticket/${enc(t.key)}`) },
         el('td', { class: 'cell-key' }, t.key),
-        el('td', { class: 'cell-title' }, t.title),
-        el('td', {}, typeBadge(t.type)),
-        el('td', {}, statusBadge(t.status)),
-        el('td', { class: `prio prio-${t.priority}` }, t.priority),
-        el('td', { class: 'cell-labels' }, ...t.labels.map(labelChip)),
-        el('td', { class: 'cell-updated right', title: new Date(t.updated_at).toLocaleString() }, relTime(t.updated_at)),
+        el('td', { class: 'cell-title' }, ...titleBits),
+        el('td', {}, t.synthetic ? '' : typeBadge(t.type)),
+        el('td', {}, t.synthetic ? '' : statusBadge(t.status)),
+        el('td', { class: t.synthetic ? '' : `prio prio-${t.priority}` }, t.synthetic ? '' : t.priority),
+        el('td', { class: 'cell-labels' }, ...(t.labels || []).map(labelChip)),
+        el('td', {
+          class: 'cell-updated right',
+          title: t.updated_at ? new Date(t.updated_at).toLocaleString() : '',
+        }, t.updated_at ? relTime(t.updated_at) : ''),
       );
-      tr._ticket = t; // for in-place relative-time refreshes
+      if (!t.synthetic) tr._ticket = t;
       return tr;
     }
 
@@ -371,7 +544,11 @@
     // ------------------------------------------------------------------------
     function toggleForm(show) {
       $('#new-ticket-form').classList.toggle('hidden', !show);
-      if (show) $('#f-title').focus();
+      if (show) {
+        fillFeatureSelect();
+        syncTypeHint();
+        $('#f-title').focus();
+      }
     }
 
     // ------------------------------------------------------------------------
@@ -394,11 +571,23 @@
       $('#detail-missing').classList.add('hidden');
       $('#detail-body').classList.remove('hidden');
 
-      // Switching tickets resets the rendered comment set.
+      // Switching tickets resets the rendered comment set and the forms that
+      // belong to the previous ticket.
       if (state.detailTicketId !== data.id) {
         state.detailTicketId = data.id;
         state.commentIds = new Set();
+        state.storyCandidates = [];
         $('#d-relation-body').dataset.signature = '';
+        $('#d-stories-body').dataset.signature = '';
+        // A real option list can be empty, so the cleared mark must not be "".
+        $('#s-depends').dataset.signature = '*';
+        $('#story-dep-target').dataset.signature = '*';
+      }
+      if (data.type === 'user_story') {
+        const list = await api('/tickets?type=user_story&limit=200');
+        state.storyCandidates = list.tickets;
+      } else {
+        state.storyCandidates = [];
       }
       state.detail = data;
       renderDetail(data);
@@ -420,17 +609,24 @@
 
       // Meta row: priority, labels, attribution. Rebuild only when it changes.
       const meta = $('#d-meta');
-      const signature = JSON.stringify([t.type, t.priority, t.labels, t.created_by, t.updated_by]);
+      const signature = JSON.stringify([t.type, t.priority, t.labels, t.feature_key, t.created_by, t.updated_by]);
       if (meta.dataset.signature !== signature) {
         meta.dataset.signature = signature;
+        const featureNote = t.type !== 'user_story'
+          ? null
+          : t.feature_key
+            ? el('a', { class: 'feature-link', href: `#/ticket/${enc(t.feature_key)}` }, `Feature ${t.feature_key}`)
+            : el('span', { class: 'feature-note' }, 'No feature');
         meta.replaceChildren(
           typeBadge(t.type),
           el('span', { class: `badge prio-badge prio-${t.priority}` }, t.priority),
           ...t.labels.map(labelChip),
+          featureNote,
           el('span', { class: 'meta-text' }, `created by ${t.created_by} · updated by ${t.updated_by}`),
         );
       }
 
+      renderFeatureStories(t);
       renderRelations(t);
 
       // Description (plain text, pre-wrap).
@@ -443,45 +639,153 @@
       renderComments(t.comments);
     }
 
+    function renderFeatureStories(t) {
+      const card = $('#d-stories');
+      const show = t.type === 'feature';
+      card.classList.toggle('hidden', !show);
+      if (!show) return;
+
+      const stories = Array.isArray(t.stories) ? t.stories : [];
+      const body = $('#d-stories-body');
+      const signature = JSON.stringify(stories);
+      if (body.dataset.signature !== signature) {
+        body.dataset.signature = signature;
+        $('#d-stories-empty').classList.toggle('hidden', stories.length > 0);
+        body.replaceChildren(...stories.map((story) => {
+          const deps = story.depends_on || [];
+          return el('a', { class: 'story-row', href: `#/ticket/${enc(story.ticket.key)}` },
+            el('span', { class: 'story-seq' }, String(story.seq)),
+            el('span', { class: 'cell-key' }, story.ticket.key),
+            el('span', { class: 'story-title' }, story.ticket.title),
+            statusBadge(story.ticket.status),
+            el('span', { class: `prio prio-${story.ticket.priority}` }, story.ticket.priority),
+            el('span', { class: 'chip pipeline-chip' }, `${story.stages_complete} of ${story.stages_total}`),
+            deps.length
+              ? el('span', { class: 'dep-note' }, deps.map((d) => `depends on ${d.key} (${d.status})`).join(', '))
+              : null,
+          );
+        }));
+      }
+
+      const select = $('#s-depends');
+      if (document.activeElement !== select) {
+        const optSig = `${t.key}:${stories.map((s) => s.ticket.key).join(',')}`;
+        if (select.dataset.signature !== optSig) {
+          const current = select.value;
+          select.dataset.signature = optSig;
+          select.replaceChildren(
+            el('option', { value: '' }, 'None'),
+            ...stories.map((s) => el('option', { value: s.ticket.key }, `${s.ticket.key} ${s.ticket.title}`)),
+          );
+          if ([...select.options].some((option) => option.value === current)) select.value = current;
+        }
+      }
+    }
+
     function renderRelations(t) {
       const card = $('#d-relations');
       const relations = Array.isArray(t.relations) ? t.relations : [];
       const show = relations.length > 0 || t.type === 'user_story';
       card.classList.toggle('hidden', !show);
+      $('#story-dep-form').classList.toggle('hidden', t.type !== 'user_story');
       if (!show) return;
 
       const body = $('#d-relation-body');
       const signature = JSON.stringify(relations.map((r) => [r.type, r.seq, r.ticket.key, r.ticket.status, r.ticket.title, r.ticket.type]));
-      if (body.dataset.signature === signature) return;
-      body.dataset.signature = signature;
+      if (body.dataset.signature !== signature) {
+        body.dataset.signature = signature;
 
-      const stages = relations
-        .filter((r) => r.type === 'depends_on' && STAGE_TYPES.includes(r.ticket.type))
-        .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
-      const complete = stages.filter((s) => s.ticket.status === 'done' || s.ticket.status === 'cancelled').length;
+        const stages = relations
+          .filter((r) => r.type === 'depends_on' && STAGE_TYPES.includes(r.ticket.type))
+          .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+        const complete = stages.filter((s) => s.ticket.status === 'done' || s.ticket.status === 'cancelled').length;
+        const waiting = t.type === 'user_story'
+          ? relations.filter((r) => r.type === 'depends_on' && r.ticket.type === 'user_story' && r.ticket.status !== 'done' && r.ticket.status !== 'cancelled')
+          : [];
 
-      const pipeline = t.type === 'user_story' && stages.length > 0
-        ? el('div', { class: 'pipeline-wrap' },
-            el('ol', { class: 'pipeline' }, ...stages.map((s) =>
-              el('a', { class: 'stage', href: `#/ticket/${enc(s.ticket.key)}`, 'data-status': s.ticket.status },
-                el('span', { class: 'stage-name' }, TYPE_LABELS[s.ticket.type] || s.ticket.type),
-                el('span', { class: 'stage-key' }, s.ticket.key),
-                statusBadge(s.ticket.status),
-              ),
-            )),
-            el('p', { class: 'pipeline-count' }, `${complete} of ${stages.length} stages complete`),
-          )
-        : null;
+        const pipeline = t.type === 'user_story' && stages.length > 0
+          ? el('div', { class: 'pipeline-wrap' },
+              ...waiting.map((r) => el('p', { class: 'hint wait-hint' },
+                `Waiting on ${r.ticket.key} (${r.ticket.status}). The timer will not continue this story until that story is done or cancelled.`)),
+              el('ol', { class: 'pipeline' }, ...stages.map((s) =>
+                el('a', { class: 'stage', href: `#/ticket/${enc(s.ticket.key)}`, 'data-status': s.ticket.status },
+                  el('span', { class: 'stage-name' }, TYPE_LABELS[s.ticket.type] || s.ticket.type),
+                  el('span', { class: 'stage-key' }, s.ticket.key),
+                  statusBadge(s.ticket.status),
+                ),
+              )),
+              el('p', { class: 'pipeline-count' }, `${complete} of ${stages.length} stages complete`),
+            )
+          : null;
 
-      const rows = relations.map((r) =>
-        el('a', { class: 'relation-row', href: `#/ticket/${enc(r.ticket.key)}` },
-          el('span', { class: 'relation-dir' }, r.type === 'depends_on' ? 'depends on' : 'is dependent of'),
+        const rows = relations.map((r) => relationRow(r));
+        body.replaceChildren(...(pipeline ? [pipeline, ...rows] : rows));
+      }
+
+      if (t.type === 'user_story') fillStoryDepSelect(t);
+    }
+
+    function relationRow(r) {
+      const isPredecessor = r.type === 'depends_on' && r.ticket.type === 'user_story';
+      const isFeature = r.type === 'dependent' && r.ticket.type === 'feature';
+      const remove = isPredecessor
+        ? removeButton(r.ticket.key, 'depends_on')
+        : isFeature
+          ? removeButton(r.ticket.key, 'dependent')
+          : null;
+      return el('div', { class: 'relation-row' },
+        el('span', { class: 'relation-dir' }, r.type === 'depends_on' ? 'depends on' : 'is dependent of'),
+        el('a', { class: 'relation-link', href: `#/ticket/${enc(r.ticket.key)}` },
           el('span', { class: 'cell-key' }, r.ticket.key),
           el('span', { class: 'relation-title' }, r.ticket.title),
           statusBadge(r.ticket.status),
         ),
+        remove,
       );
-      body.replaceChildren(...(pipeline ? [pipeline, ...rows] : rows));
+    }
+
+    function removeButton(target, type) {
+      return el('button', {
+        class: 'btn relation-remove',
+        type: 'button',
+        onclick: (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          removeRelation(target, type);
+        },
+      }, 'Remove');
+    }
+
+    async function removeRelation(target, type) {
+      try {
+        await api(`/tickets/${enc(state.idOrKey)}/relations`, { method: 'DELETE', body: { target, type } });
+        await refreshDetail();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+
+    function fillStoryDepSelect(ticket) {
+      const select = $('#story-dep-target');
+      if (document.activeElement === select) return;
+      const taken = new Set(
+        (ticket.relations || [])
+          .filter((r) => r.type === 'depends_on' && r.ticket.type === 'user_story')
+          .map((r) => r.ticket.key),
+      );
+      const candidates = state.storyCandidates.filter((story) => {
+        if (story.key === ticket.key || taken.has(story.key)) return false;
+        return ticket.feature_key ? story.feature_key === ticket.feature_key : story.feature_key == null;
+      });
+      const optSig = `${ticket.key}:${candidates.map((story) => story.key).join(',')}`;
+      if (select.dataset.signature === optSig) return;
+      const current = select.value;
+      select.dataset.signature = optSig;
+      select.replaceChildren(
+        el('option', { value: '' }, 'Choose a story'),
+        ...candidates.map((story) => el('option', { value: story.key }, `${story.key} ${story.title}`)),
+      );
+      if ([...select.options].some((option) => option.value === current)) select.value = current;
     }
 
     function renderComments(comments) {
@@ -557,14 +861,88 @@
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') $('#comment-form').requestSubmit();
     });
 
+    $('#add-story-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!state.detail || state.detail.type !== 'feature') return;
+      const title = $('#s-title').value.trim();
+      if (!title) { toast('Title is required'); return; }
+      const body = { title, type: 'user_story', feature: state.detail.key };
+      const description = $('#s-desc').value.trim();
+      if (description) body.description = description;
+      if ($('#s-priority').value !== 'medium') body.priority = $('#s-priority').value;
+      if ($('#s-depends').value) body.depends_on = [$('#s-depends').value];
+      if (state.name.trim()) body.created_by = state.name.trim();
+      try {
+        const created = await api('/tickets', { method: 'POST', body });
+        $('#s-title').value = '';
+        $('#s-desc').value = '';
+        $('#s-priority').value = 'medium';
+        $('#s-depends').value = '';
+        toast(`Created ${created.key}`);
+        await refreshDetail();
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
+    $('#story-dep-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const target = $('#story-dep-target').value;
+      if (!target) { toast('Choose a story'); return; }
+      try {
+        await api(`/tickets/${enc(state.idOrKey)}/relations`, {
+          method: 'POST',
+          body: { target, type: 'depends_on' },
+        });
+        $('#story-dep-target').value = '';
+        await refreshDetail();
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
     // ------------------------------------------------------------------------
     // New ticket submit
     // ------------------------------------------------------------------------
     $('#new-ticket-btn').addEventListener('click', () => toggleForm(true));
     $('#cancel-new-ticket').addEventListener('click', () => toggleForm(false));
-    $('#f-type').addEventListener('change', () => {
-      $('#f-type-hint').classList.toggle('hidden', $('#f-type').value !== 'user_story');
-    });
+    function syncTypeHint() {
+      const type = $('#f-type').value;
+      const hint = $('#f-type-hint');
+      const feature = $('#f-feature-label');
+      if (type === 'user_story') {
+        hint.textContent = 'This will also create its design, code, document and test tasks.';
+        hint.classList.remove('hidden');
+        feature.classList.remove('hidden');
+        fillFeatureSelect();
+      } else if (type === 'feature') {
+        hint.textContent = 'Groups user stories. It does not create stories. Each story you add creates its own design, code, document and test tasks.';
+        hint.classList.remove('hidden');
+        feature.classList.add('hidden');
+      } else {
+        hint.classList.add('hidden');
+        feature.classList.add('hidden');
+      }
+    }
+
+    function fillFeatureSelect() {
+      const select = $('#f-feature');
+      if (!select || document.activeElement === select) return;
+      const features = state.tickets
+        .filter((t) => t.type === 'feature' && t.status !== 'done' && t.status !== 'cancelled')
+        .sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
+      const optSig = features.map((f) => `${f.key} ${f.title}`).join('|');
+      if (select.dataset.signature === optSig) return;
+      const current = select.value;
+      select.dataset.signature = optSig;
+      select.replaceChildren(
+        el('option', { value: '' }, 'No feature'),
+        ...features.map((f) => el('option', { value: f.key }, `${f.key} ${f.title}`)),
+      );
+      if ([...select.options].some((option) => option.value === current)) select.value = current;
+    }
+
+    $('#f-type').addEventListener('change', syncTypeHint);
 
     $('#new-ticket-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -572,6 +950,7 @@
       if (!title) { toast('Title is required'); return; }
 
       const body = { title, type: $('#f-type').value };
+      if (body.type === 'user_story' && $('#f-feature').value) body.feature = $('#f-feature').value;
       const description = $('#f-desc').value.trim();
       if (description) body.description = description;
       const priority = $('#f-priority').value;
@@ -592,7 +971,8 @@
         $('#f-title').value = '';
         $('#f-desc').value = '';
         $('#f-type').value = 'task';
-        $('#f-type-hint').classList.add('hidden');
+        $('#f-feature').value = '';
+        syncTypeHint();
         $('#f-priority').value = 'medium';
         $('#f-labels').value = '';
         toggleForm(false);

@@ -10,6 +10,7 @@ export type TicketPriority = (typeof TICKET_PRIORITIES)[number];
 export const TICKET_TYPES = [
   'task',
   'user_story',
+  'feature',
   'design_task',
   'code_task',
   'document_task',
@@ -33,6 +34,12 @@ export interface TicketSummary {
   priority: TicketPriority;
   type: TicketType;
   labels: string[];
+  /** Feature that depends_on this ticket. Null when it has no feature parent. */
+  feature_key: string | null;
+  /** Membership seq on that feature. Null when feature_key is null. */
+  feature_seq: number | null;
+  /** User story that depends_on this stage. Null unless type is a stage. */
+  story_key: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -66,6 +73,10 @@ export interface CreateTicketInput {
   type?: TicketType;
   labels?: string[];
   created_by?: string;
+  /** Create-time only. Id or key of the feature a new user story joins. */
+  feature?: string;
+  /** Create-time only. Predecessor user stories, in edge order. */
+  depends_on?: string[];
 }
 
 /** `POST /api/tickets` with `type: user_story` — the story plus the four stage tasks. */
@@ -92,6 +103,17 @@ export interface CreateRelationInput {
   target: string;
   type: RelationType;
   seq?: number;
+  /** Move a story from its current feature to this one. */
+  move?: boolean;
+}
+
+/** One member of a feature, as returned on feature detail. */
+export interface FeatureStory {
+  seq: number;
+  ticket: TicketSummary;
+  depends_on: { key: string; title: string; status: TicketStatus }[];
+  stages_complete: number;
+  stages_total: number;
 }
 
 export interface ListTicketsQuery {
@@ -107,6 +129,9 @@ export interface ListTicketsQuery {
 /** `GET /api/stories/next` */
 export interface StoryNextResult {
   story: TicketSummary | null;
+  feature: TicketSummary | null;
+  /** Present only when the winning unit is a feature whose members are all done or cancelled. */
+  close_feature?: boolean;
 }
 
 /** `GET /api/tickets/:idOrKey/next` */
@@ -115,6 +140,8 @@ export interface NextResult {
   in_progress: TicketSummary[];
   next: TicketSummary | null;
   all_complete: boolean;
+  /** Predecessor stories that are not done or cancelled. Empty except on a user story. */
+  blocked_by: TicketSummary[];
 }
 
 /** Rule the API surfaces as `{ error: { code, message } }`. Thrown from `src/db.ts`. */

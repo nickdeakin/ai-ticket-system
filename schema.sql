@@ -11,7 +11,9 @@ CREATE TABLE IF NOT EXISTS tickets (
   priority    TEXT NOT NULL DEFAULT 'medium'
               CHECK (priority IN ('low', 'medium', 'high')),
   type        TEXT NOT NULL DEFAULT 'task'
-              CHECK (type IN ('task', 'user_story', 'design_task', 'code_task', 'document_task', 'test_task')),
+              CONSTRAINT tickets_type_check CHECK (type IN (
+                'task', 'user_story', 'feature',
+                'design_task', 'code_task', 'document_task', 'test_task')),
   labels      TEXT[] NOT NULL DEFAULT '{}',    -- free-form tags; story structure lives in ticket_relations
   created_by  TEXT NOT NULL DEFAULT 'system',  -- human name or agent id, e.g. 'agent:coder'
   updated_by  TEXT NOT NULL DEFAULT 'system',
@@ -21,7 +23,35 @@ CREATE TABLE IF NOT EXISTS tickets (
 
 -- Existing databases: CREATE TABLE IF NOT EXISTS will not add the column.
 ALTER TABLE tickets ADD COLUMN IF NOT EXISTS type TEXT NOT NULL DEFAULT 'task'
-  CHECK (type IN ('task', 'user_story', 'design_task', 'code_task', 'document_task', 'test_task'));
+  CHECK (type IN (
+    'task', 'user_story', 'feature',
+    'design_task', 'code_task', 'document_task', 'test_task'));
+
+-- CREATE TABLE / ADD COLUMN do not replace a CHECK that already exists.
+-- Drop every tickets check that mentions user_story (status and priority do not),
+-- then add the named check. Safe to run twice: the new definition still matches.
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT con.conname AS name
+    FROM pg_constraint con
+    JOIN pg_class rel ON rel.oid = con.conrelid
+    JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+    WHERE nsp.nspname = 'public'
+      AND rel.relname = 'tickets'
+      AND con.contype = 'c'
+      AND pg_get_constraintdef(con.oid) ILIKE '%user_story%'
+  LOOP
+    EXECUTE format('ALTER TABLE tickets DROP CONSTRAINT %I', r.name);
+  END LOOP;
+END $$;
+
+ALTER TABLE tickets ADD CONSTRAINT tickets_type_check
+  CHECK (type IN (
+    'task', 'user_story', 'feature',
+    'design_task', 'code_task', 'document_task', 'test_task'
+  ));
 
 CREATE TABLE IF NOT EXISTS comments (
   id         BIGSERIAL PRIMARY KEY,

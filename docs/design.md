@@ -2,7 +2,7 @@
 
 One Node process serves both the human UI and the REST API, backed by one PostgreSQL database. No queues, no microservices, no build step. The UI is just another client of the same API agents use.
 
-**Phase 6 is specified here and is not implemented.** The running code is Phase 5 (`7a5e6d2`): six ticket types, a story and its four stages, no feature grouping. [handover.md](../handover.md) records that running system. Implement this document from the Phase 6 checklist in [plan.md](plan.md). Do not point the operator's timer at the new `GET /api/stories/next` until `scripts/run-next.ts` understands `close_feature`.
+**Phase 6 is implemented in the working tree (2026-12-05) and is not committed.** The last commit is still Phase 5 (`7a5e6d2`). `scripts/run-next.ts` understands `close_feature`. [handover.md](../handover.md) records the running system.
 
 ## Architecture
 
@@ -518,16 +518,14 @@ Wipe-and-reseed. AGT-1…6 stay the generic tasks, including AGT-2 in progress a
 
 22 tickets: 16 open, 2 in progress (AGT-2, AGT-10), 3 done (AGT-1, AGT-5, AGT-9), 1 cancelled (AGT-6). 6 comments. 24 relations. `setval` to `max(id)` leaves the next ticket at AGT-23 and the next comment at 7.
 
-`GET /api/stories/next` on this seed returns AGT-8 inside AGT-7. AGT-13 is blocked. AGT-18 is unstarted and loses to the started feature. AGT-2 is a task and is not a story.
-
-Until this seed lands, `npm run seed` still loads the Phase 5 set (AGT-1…11).
+`GET /api/stories/next` on this seed returns AGT-8 inside AGT-7. AGT-13 is blocked. AGT-18 is unstarted and loses to the started feature. AGT-2 is a task and is not a story. `npm run seed` loads this set.
 
 ## Planned file layout
 
 ```
 ticket-system/
 ├── README.md
-├── docs/design.md         # ← you are here (Phase 6 spec; code is still Phase 5)
+├── docs/design.md         # ← you are here (Phase 6 spec; implemented in the working tree)
 ├── docs/plan.md
 ├── handover.md
 ├── schema.sql
@@ -536,7 +534,7 @@ ticket-system/
 ├── tsconfig.json
 ├── scripts/
 │   ├── apply-schema.ts
-│   ├── seed.ts            # Phase 5 seed today; Phase 6 seed is AGT-1…22
+│   ├── seed.ts            # AGT-1…22
 │   └── run-next.ts
 ├── src/
 │   ├── server.ts
