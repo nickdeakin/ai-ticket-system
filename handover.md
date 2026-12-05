@@ -1,6 +1,6 @@
 # Handover — Ticket System
 
-For the next development context. Written 2026-12-02, right after **Phase 3 (Polish & docs) was completed and committed** (`Phase 3`). **Updated 2026-12-03 with the Phase 5 design** (ticket types & relations — the story pipeline; see below). Since then, commit `d8e914d Agent roles` added the agent-facing docs in `Example usage/` (label-based workflow — Phase 5 supersedes parts of it). **Corrected 2026-12-05:** the agent loop is one task per timed run; the server picks the next story, and the task type picks the role (see §3 and §5). **Implemented 2026-12-05** (not committed).
+For the next development context. Written 2026-12-02, right after **Phase 3 (Polish & docs) was completed and committed** (`Phase 3`). **Updated 2026-12-03 with the Phase 5 design** (ticket types & relations — the story pipeline; see below). Since then, commit `d8e914d Agent roles` added the agent-facing docs in `Example usage/` (label-based workflow — Phase 5 supersedes parts of it). **Corrected 2026-12-05:** the agent loop is one task per timed run; the server picks the next story, and the task type picks the role (see §3 and §5). **Implemented and committed 2026-12-05:** `c30fd12 Phase 5 design`, then `7a5e6d2 Phase 5 implementation`.
 
 ## Where we are
 
@@ -11,7 +11,7 @@ For the next development context. Written 2026-12-02, right after **Phase 3 (Pol
 | 2 | Human UI (list + detail, polling) | ✅ done | `4eb1b1f Phase 2` |
 | **3** | **Polish & docs (seed, README quickstart, edge cases)** | ✅ done | `Phase 3` |
 | **4** | Agent ergonomics (optional, after v1 in use) | ⬜ not started — deferred behind Phase 5 | — |
-| **5** | **Ticket types & relations (story pipeline)** | ✅ implemented 2026-12-05, not committed | — |
+| **5** | **Ticket types & relations (story pipeline)** | ✅ done | `7a5e6d2 Phase 5 implementation` |
 
 [docs/plan.md](docs/plan.md) is the phase checklist. Spec of record: [docs/design.md](docs/design.md) (Phase 5 ported 2026-12-05). The design below is the brief that was implemented.
 
@@ -247,7 +247,7 @@ None. The two questions left open on 2026-12-03 (cascade-cancel, extra stage but
   node --env-file=.env -e "import('pg').then(async ({default: pg}) => { const p = new pg.Pool({connectionString: process.env.DATABASE_URL}); console.log((await p.query('SELECT 1')).rows); await p.end(); })"
   ```
 - **Current DB state:** the Phase 5 seed — 11 tickets `AGT-1…11` (AGT-1…6 generic tasks, AGT-7 user story with design done and code in progress) + 6 comments + 7 relations. Sequences sit at 11 / 6, so the next created ticket is `AGT-12`.
-- **Git:** branch `main`, tree clean, do **not** push. Commit style is short: `phase 0` / `Phase 1` / `Phase 2` / `Phase 3`.
+- **Git:** branch `main`, do **not** push. Commit style is short: `phase 0` / `Phase 1` / `Phase 2` / `Phase 3` / `Phase 5 design` / `Phase 5 implementation`. Last commit is `7a5e6d2`. This file's "committed" note is a local edit on top of that.
 
 ## Repo map
 
@@ -289,6 +289,6 @@ Hard constraints from the docs: **no JS build step, vanilla JS UI, minimal deps*
 
 ## Next up
 
-Phase 5 is implemented and not committed. Phase 4 stays optional. If `agent-client.ts` is ever built, build it against `GET /api/stories/next`, `GET /api/tickets/:idOrKey/next`, and task `type`, not the old label polling.
+Phase 5 is committed (`7a5e6d2 Phase 5 implementation`, design in `c30fd12`). Phase 4 stays optional. If `agent-client.ts` is ever built, build it against `GET /api/stories/next`, `GET /api/tickets/:idOrKey/next`, and task `type`, not the old label polling.
 
 **Verified 2026-12-05:** `npm run db:schema` on the existing 6-ticket database added `type` (all `task`) and `ticket_relations` without dropping rows. After seed: `GET /api/stories/next` returns AGT-7; `/next` returns AGT-9 in both `in_progress` and `next`; resume PATCH succeeds; a second task on that story gets `409 story_busy`; code cannot be marked `done` before design; two concurrent claims produce one 200 and one 409; a started story beats a higher-priority unstarted story; four sequential stage closes let the story be marked `done`. `npm run next` prints the coder role for the seed, `{ "story": null }` when nothing is open, and `{ "closed": true }` when the stages are already done. Headless Chrome created a user story, showed “0 of 4 stages complete”, showed the blocked-done toast, and opened the design stage.
