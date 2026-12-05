@@ -1,225 +1,147 @@
-# Example usage — running a project with an AI agent
+# Example usage — a timer, one task, the next role
 
-This folder shows how to use the ticket system as the **work queue** for a new
-project where an AI agent does (some of) the work. You, as the human, define the
-work and watch it happen; the agent picks up tickets, does the work, reports back,
-and closes them.
+The ticket system is the work queue for a small feature. You file a **user story**. The server creates four tasks — design, code, document, test — and keeps them in that order. A timer starts a fresh agent for **one** of those tasks. The task's type is the role the agent takes. The agent does the work, marks the task done, and exits. The next firing continues the same story. When the last task is done, the story is closed and a later firing starts the next story.
 
-> **The one idea to hold onto:** the ticket system is a shared, live work queue.
-> You and your agent are just two clients of the same REST API. There is no special
-> "agent mode" — an agent is a client that polls, claims, comments, and closes.
-> Everything it does shows up in the browser UI within ~5 seconds.
-
----
-
-## When to use this pattern
-
-Use it when you have a **body of work that decomposes into discrete tasks** and
-you want an AI agent to grind through them while you supervise:
-
-- "Write unit tests for these 8 modules"
-- "Refactor the config handling in this repo"
-- "Summarize / triage a pile of documents or issues"
-- "Fix the bugs in this list"
-
-Each task becomes **one ticket**. The agent works through them one at a time.
-You watch progress in the browser and step in whenever something looks off.
+There is no special agent mode. The agent is an HTTP client, the same as the browser.
 
 ---
 
 ## Prerequisites
 
-The ticket system must be running and reachable. From the project root:
+From the project root, with Postgres running:
 
 ```bash
-npm run dev          # starts UI + API on http://127.0.0.1:4000
+npm run dev          # UI + API on http://127.0.0.1:4000
 ```
-
-Confirm it's healthy (this also proves the database is reachable):
 
 ```bash
 curl http://127.0.0.1:4000/api/health
 # → { "ok": true, "service": "ticket-system", "database": { "now": "..." } }
 ```
 
-If the server won't start, it will print a clear error (database unreachable or
-schema missing) and exit. Fix `.env` / run `npm run setup`, then retry.
-
-> The server binds to **127.0.0.1 only** — it is a local tool, not exposed to the
-> network. Your agent must run on this machine (or be able to reach localhost).
+The server binds to **127.0.0.1** only. The agent has to run on this machine.
 
 ---
 
-## Step 1 — Decide your agent's role
+## 1. File a user story
 
-Two things identify the agent, and both are just strings you choose:
+One story is one small feature. Put the project path and what "done" looks like in the description. Agents have no other place to learn that.
 
-| Thing | Where it's used | Example |
-| --- | --- | --- |
-| **Label** (work type) | Tagged on tickets so *this* agent only claims *its* work | `docs` |
-| **Name** (identity) | Recorded as the author of comments / status changes, so you can see who did what | `agent:writer` |
+**In the browser.** Open <http://127.0.0.1:4000>, choose type **User story**, and create it. The server also creates the four stage tasks. The story page shows them as a pipeline.
 
-The **label** is the routing mechanism. Tickets carry a list of labels; an agent
-polls for tickets whose label matches its role, so two different agents can share
-one queue without stepping on each other. Pick a label that names the *kind of work*
-(e.g. `docs`, `tests`, `refactor`), not the project name — it's reusable across projects.
-
----
-
-## Step 2 — Create the tickets for your project
-
-Turn each task into a ticket. Two ways:
-
-**In the browser (easiest for a handful of tickets).** Open
-<http://127.0.0.1:4000>, click **New ticket**, fill in the title/description, and
-put your label (e.g. `docs`) in the labels field (comma-separated for several).
-
-**Via the API (best for many tickets or a script).** `title` is required; everything
-else is optional. New tickets start as `open`.
+**From the API:**
 
 ```bash
 curl -X POST http://127.0.0.1:4000/api/tickets \
   -H 'content-type: application/json' \
   -d '{
-    "title": "Write README quickstart",
-    "description": "Add a copy-pasteable setup section covering npm install, .env, and the two setup commands.",
+    "title": "Login page",
+    "type": "user_story",
+    "description": "Project: ~/projects/login-page\nDone looks like: email and password fields, a short README, and tests for the happy path and a rejected password.",
     "priority": "high",
-    "labels": ["docs"],
     "created_by": "nick"
   }'
-# → 201, includes the generated key, e.g. "key": "AGT-7"
 ```
 
-Notes:
-
-- `priority` is one of `low`, `medium` (default), `high`. The agent sees **higher
-  priority first**, then older tickets — so set priorities to steer the order.
-- `created_by` is who *filed* it (you, usually). The agent records itself separately
-  when it works the ticket.
-- You can create all tickets for a project at once with a small loop; each gets its
-  own `AGT-n` key.
+The response is the story plus `created` (design, code, document, test). Priority and labels are copied onto the four tasks. A story already in progress is finished before a new one starts, even when the new one has higher priority.
 
 ---
 
-## Step 3 — Hand the agent its instructions
+## 2. Let the timer pick the next task
 
-This is the handoff. Give your AI agent:
-
-1. **The reference doc** — [`agents.md`](agents.md) in this folder. It is written
-   *for* agents: the full API contract, the exact workflow, and the rules. Point
-   your agent at it (paste its contents into the prompt, or tell the agent to read
-   that file).
-2. **The base URL** — `http://127.0.0.1:4000/api` (or whatever `PORT` you set).
-3. **Its role** — the label to filter on and the name to sign with, e.g.:
-   *"Your role is `docs`. Sign your work as `agent:writer`."*
-
-A minimal prompt that works:
-
-> You are a worker agent for the local ticket system at
-> `http://127.0.0.1:4000/api`. Read the reference in `agents.md` and follow it
-> exactly. Your role label is **docs** — only claim tickets labelled `docs`. Sign
-> every comment and status change as **agent:writer**. Work through the open
-> tickets, one at a time, until there is no more work.
-
-That's the whole integration. No SDK, no build step — the agent just makes HTTP
-requests.
-
----
-
-## Step 4 — Run the agent and watch it work
-
-Start your agent (LM Studio, a CLI agent, a script — anything that can do HTTP).
-Meanwhile, open <http://127.0.0.1:4000> in the browser and watch:
-
-- The ticket's status badge flips **open → in_progress** when the agent claims it.
-- Comments appear as the agent reports progress (agent authors are highlighted).
-- The badge flips to **done** when it finishes.
-
-The UI polls every 5 seconds and pauses when the tab is hidden, so you can leave it
-open in a background tab.
-
----
-
-## Step 5 — Review the results
-
-When tickets are `done`, open each one and read the agent's final comment — that's
-its report of what it did. If something is wrong:
-
-- **Reopen it** — set the status back to `open` (in the UI or via `PATCH`) and add a
-  comment explaining what to fix. The agent will pick it up again on its next poll.
-- **Cancel it** — set status to `cancelled` if the task no longer makes sense.
-
-There are no enforced transition rules in v1, so you can move a ticket to any status
-at any time.
-
----
-
-## Worked example, end to end
-
-Project: **write documentation for a small app.** Agent role `docs`, name
-`agent:writer`.
+`npm run next` asks for the next story, then the next task, and prints JSON. It does not launch a model.
 
 ```bash
-# 1. File three tickets, all labelled "docs" (you are the creator)
-curl -s -X POST http://127.0.0.1:4000/api/tickets -H 'content-type: application/json' \
-  -d '{"title":"Write README quickstart","labels":["docs"],"priority":"high","created_by":"nick"}'
-curl -s -X POST http://127.0.0.1:4000/api/tickets -H 'content-type: application/json' \
-  -d '{"title":"Document the REST API","labels":["docs"],"created_by":"nick"}'
-curl -s -X POST http://127.0.0.1:4000/api/tickets -H 'content-type: application/json' \
-  -d '{"title":"Add a troubleshooting section","labels":["docs"],"priority":"low","created_by":"nick"}'
+npm run next
 ```
 
-The agent (told to read `agents.md`, role `docs`, sign as `agent:writer`) then does,
-for each ticket it finds:
+```json
+{
+  "story": "AGT-7",
+  "task": "AGT-9",
+  "type": "code_task",
+  "role_file": "Example usage/roles/coder.md",
+  "agent": "agent:coder",
+  "resume": true
+}
+```
+
+| Output | Meaning |
+| --- | --- |
+| `"story": null` | No open user story. The timer can stop. |
+| `"closed": true` | That story had no tasks left. The script marked it `done`. |
+| `"busy": true` | Some other task on the story is `in_progress`. Skip this firing. |
+| `task` + `role_file` | One task to do. `resume: true` means it was already claimed. |
+
+Point your timer at a command you choose. One invocation, one task. A typical firing:
+
+1. `npm run next`
+2. If there is no `task`, stop.
+3. Start your local agent with [`AGENTS.md`](AGENTS.md), the role file, the story key, the task key, and the `agent` name. Tell it to do that task and exit.
+
+The repo does not pick the agent binary.
+
+---
+
+## 3. Watch
+
+Open <http://127.0.0.1:4000>. The UI polls every 5 seconds.
+
+- The stage badge moves **open → in progress → done**.
+- The story page shows **n of 4 stages complete**.
+- Comments show up under the task. Authors named `agent:…` are highlighted.
+- When the test stage closes the story, the story itself becomes **done**.
+
+---
+
+## 4. Review
+
+Read the last comment on each stage. If the test failed, the tester reopens the stage at fault and sets its own ticket back to `open`. The next firing is handed that stage again.
+
+You can move a status from the dropdown. Closing a story (or any ticket) while something it depends on is still open shows an error naming that ticket. Cancelling a story does **not** cancel its four tasks.
+
+---
+
+## Worked example
+
+The seeded story **AGT-7 Login page** is already mid-pipeline: design is done, code is in progress.
 
 ```bash
-# 2. Poll for its work (only open tickets labelled "docs")
-curl 'http://127.0.0.1:4000/api/tickets?status=open&label=docs'
+npm run next
+# story AGT-7, task AGT-9, type code_task, resume true
 
-# 3. Claim the first one
-curl -X PATCH http://127.0.0.1:4000/api/tickets/AGT-7 \
+# The coder agent then:
+curl -X PATCH http://127.0.0.1:4000/api/tickets/AGT-9 \
   -H 'content-type: application/json' \
-  -d '{"status":"in_progress","updated_by":"agent:writer"}'
+  -d '{"status":"in_progress","updated_by":"agent:coder"}'
 
-# ... do the actual work (write the docs) ...
+curl -X POST http://127.0.0.1:4000/api/tickets/AGT-9/comments \
+  -H 'content-type: application/json' \
+  -d '{"body":"Submit handler and error states are in ~/projects/login-page.","author":"agent:coder"}'
 
-# 4. Report what it did, then close
-curl -X POST http://127.0.0.1:4000/api/tickets/AGT-7/comments \
+curl -X PATCH http://127.0.0.1:4000/api/tickets/AGT-9 \
   -H 'content-type: application/json' \
-  -d '{"body":"Added a Quickstart section to README.md covering install, .env, and setup.","author":"agent:writer"}'
-curl -X PATCH http://127.0.0.1:4000/api/tickets/AGT-7 \
-  -H 'content-type: application/json' \
-  -d '{"status":"done","updated_by":"agent:writer"}'
+  -d '{"status":"done","updated_by":"agent:coder"}'
 ```
 
-It repeats until `?status=open&label=docs` returns an empty list. You watch all of
-this happen live in the browser and review each `done` ticket's final comment.
+The next firing prints the document task. After document and test, the test run marks **AGT-7** `done`. The firing after that moves on to the next story, or prints `{ "story": null }`.
 
 ---
 
-## Tips & gotchas
+## Tips
 
-- **One agent, one label.** If two agents share a label they'll compete for the same
-  tickets. Give each role its own label so queues don't collide.
-- **Last-write-wins on updates.** There's no locking. If you and the agent edit the
-  same ticket at once, the later write wins — usually fine, but avoid editing a
-  ticket you know an agent is mid-work on.
-- **Comments are append-only.** Nobody (agent or human) can edit or delete a comment.
-  To correct something, add another comment. This keeps the work trail honest.
-- **Keep descriptions self-contained.** The agent only sees what's in the ticket —
-  title, description, and prior comments. If a task needs context (files to touch,
-  constraints, where output goes), put it in the description.
-- **`total` tells you how much work is left.** The list response includes `total`
-  (the full filtered count, not just the page), so you or the agent can see when
-  the queue is drained.
-- **The seed wipes data.** `npm run seed` deletes *all* tickets and comments. Don't
-  run it on a queue with real work in flight — use the UI or API to add tickets.
+- **One task per run.** Each stage gets a fresh context. Don't ask one agent to design, code, document, and test.
+- **One `in_progress` task per story.** A second claim gets `409 story_busy`. Claiming the same task again is how a crashed run resumes.
+- **Comments are append-only.** Add another comment to correct one.
+- **Generic tasks still exist.** Type `task` is a single ticket with no pipeline. Labels still filter those (`?label=docs`). They are not what the timer picks.
+- **`npm run seed` wipes the database** and reloads the demo set (AGT-1 … AGT-11). Don't run it while real work is in flight.
 
 ---
 
-## Files in this folder
+## Files
 
 | File | For whom | What it is |
 | --- | --- | --- |
-| [`readme.md`](readme.md) (this file) | Humans | How to set up a new project that an agent works on. |
-| [`agents.md`](agents.md) | AI agents | The self-contained reference an agent reads to operate the ticket system. |
+| [`README.md`](README.md) | Humans | This guide. |
+| [`AGENTS.md`](AGENTS.md) | The agent | How to claim, work, and close the one task it was given. |
+| [`roles/`](roles/) | The agent | Designer, coder, documenter, and tester. The timer picks the file from the task type. |

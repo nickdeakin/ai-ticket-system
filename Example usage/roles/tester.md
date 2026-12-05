@@ -5,9 +5,9 @@ the fourth and final stage.
 
 | | |
 | --- | --- |
-| Stage label | `test` |
+| Task type | `test_task` |
 | Sequence position | **4th (last)** of 4 — design → code → document → test |
-| Prerequisite | the story's `document` ticket is `done` |
+| Prerequisite | the story's document task is `done` (the server enforces this) |
 
 ## Your job
 
@@ -21,30 +21,23 @@ You are the story's final gate: nothing is truly "done" until you've checked it.
 
 ## When it's your turn
 
-Only when the same story's **`document`** ticket is `done`. To check: read your
-ticket's story label (`story:<slug>`), query `GET /tickets?label=story:<slug>`,
-find the ticket carrying the `document` label, and confirm its status is `done`. If
-it isn't done yet, **skip this ticket for now** and keep polling.
+A timer starts you with **one** `test_task`, and only once document is `done`. You are the last stage. Do not look for other tickets.
 
 ## Your deliverable
 
 A **comment** with your test results: what you tested, how, and the outcome
 (pass / fail, with specifics for any failure). Then:
 
-- **All pass** → set the ticket to `done`. The story is now complete.
-- **Failures found** → post a detailed comment, then reopen the stage that's at
-  fault (usually set the story's `code` ticket back to `open`) so it re-enters the
-  pipeline. Leave your own test ticket `in_progress` and let it re-run once the fix
-  lands. The story is **not** complete until a clean pass is recorded.
+- **All pass** → set the test ticket to `done`, then set the user story to `done`. The story is complete.
+- **Failures found** → post the comment, set the stage at fault (usually the code task) back to `open`, and set **your own test ticket back to `open`** so the story is not left busy. Stop. A later firing is handed the reopened stage. The story is not complete until a clean pass is recorded.
 
 ## How you work
 
-1. Poll `GET /tickets?status=open&label=test`.
-2. For each, confirm the story's `document` ticket is `done`; if not, skip it.
-3. Claim one: `PATCH` → `{ "status": "in_progress", "updated_by": "<you>" }`.
-4. Read the coder's and documenter's summaries (the story's `code` / `document`
-   ticket comments) + your own ticket.
-5. Test the code and the docs; record results as a comment (`author` = your name).
-6. Pass → set `done`. Fail → detail the failures and reopen the offending stage.
+1. You were given one task key. Do not poll.
+2. Claim or resume: `PATCH` → `{ "status": "in_progress", "updated_by": "<you>" }`. If it is already `in_progress`, send the same PATCH. On 409, stop.
+3. Read the story description, plus the code and document comments. Relations point at the document task you depend on, and back at the story.
+4. Test the code and the docs. Post the results (`author` = your name).
+5. Pass → set the test ticket `done`, then the story `done`. Fail → reopen the stage at fault and set this test ticket back to `open`.
+6. Stop.
 
-Sign every comment and status change with your agent name (e.g. `agent:tester`).
+Sign every comment and status change as `agent:tester`.

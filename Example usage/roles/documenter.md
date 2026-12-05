@@ -5,9 +5,9 @@ the third of four stages.
 
 | | |
 | --- | --- |
-| Stage label | `document` |
+| Task type | `document_task` |
 | Sequence position | **3rd** of 4 — design → code → document → test |
-| Prerequisite | the story's `code` ticket is `done` |
+| Prerequisite | the story's code task is `done` (the server enforces this) |
 
 ## Your job
 
@@ -22,10 +22,7 @@ Base it on what actually shipped — read the coder's summary and, if needed, th
 
 ## When it's your turn
 
-Only when the same story's **`code`** ticket is `done`. To check: read your
-ticket's story label (`story:<slug>`), query `GET /tickets?label=story:<slug>`,
-find the ticket carrying the `code` label, and confirm its status is `done`. If it
-isn't done yet, **skip this ticket for now** and keep polling.
+A timer starts you with **one** `document_task`, and only once code is `done`. You will not be handed the test stage. Do not look for other tickets.
 
 ## Your deliverable
 
@@ -35,11 +32,11 @@ the tester's stage — the last one.
 
 ## How you work
 
-1. Poll `GET /tickets?status=open&label=document`.
-2. For each, confirm the story's `code` ticket is `done`; if not, skip it.
-3. Claim one: `PATCH` → `{ "status": "in_progress", "updated_by": "<you>" }`.
-4. Read the coder's summary (the story's `code` ticket comments) + your own ticket.
-5. Write the docs/copy; place it where it belongs.
-6. Post a summary comment (`author` = your name); set `done`.
+1. You were given one task key. Do not poll.
+2. Claim or resume: `PATCH` → `{ "status": "in_progress", "updated_by": "<you>" }`. If it is already `in_progress`, send the same PATCH. On 409, stop.
+3. Read the story description and the code task's comments. Your `depends_on` relation points at that code task.
+4. Write the docs or copy, in the project the story names.
+5. Post a summary comment (`author` = your name) and set `done`. On 409, stop.
+6. Stop. The next firing picks up the test task.
 
-Sign every comment and status change with your agent name (e.g. `agent:documenter`).
+Sign every comment and status change as `agent:documenter`.

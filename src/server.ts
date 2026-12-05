@@ -4,15 +4,28 @@ import {
   assertDatabaseReady,
   checkDatabase,
   createComment,
+  createRelation,
   createTicket,
+  deleteRelation,
   findTicket,
   listComments,
+  listRelations,
   listTickets,
+  nextStory,
+  nextWork,
   pool,
   updateTicket,
 } from './db.ts';
-import { TICKET_PRIORITIES, TICKET_STATUSES } from './types.ts';
-import type { CreateTicketInput, TicketPriority, TicketStatus, UpdateTicketInput } from './types.ts';
+import { RELATION_TYPES, RuleError, TICKET_PRIORITIES, TICKET_STATUSES, TICKET_TYPES } from './types.ts';
+import type {
+  CreateRelationInput,
+  CreateTicketInput,
+  RelationType,
+  TicketPriority,
+  TicketStatus,
+  TicketType,
+  UpdateTicketInput,
+} from './types.ts';
 
 /** Error carrying an HTTP status + stable code for the JSON error shape. */
 class ApiError extends Error {
@@ -42,6 +55,21 @@ function isStatus(value: unknown): value is TicketStatus {
 
 function isPriority(value: unknown): value is TicketPriority {
   return typeof value === 'string' && (TICKET_PRIORITIES as readonly string[]).includes(value);
+}
+
+function isType(value: unknown): value is TicketType {
+  return typeof value === 'string' && (TICKET_TYPES as readonly string[]).includes(value);
+}
+
+function isRelationType(value: unknown): value is RelationType {
+  return typeof value === 'string' && (RELATION_TYPES as readonly string[]).includes(value);
+}
+
+/** A ticket id (number or numeric string) or an `AGT-n` key. */
+function requireTarget(value: unknown): string {
+  if (typeof value === 'number' && Number.isInteger(value)) return String(value);
+  if (typeof value === 'string' && value.trim() !== '') return value.trim();
+  badRequest('target must be a ticket id or AGT-n key');
 }
 
 function requireNonEmptyString(value: unknown, field: string): string {
@@ -92,6 +120,14 @@ app.get('/api/tickets', async (req, res) => {
 
   const label = typeof req.query.label === 'string' && req.query.label !== '' ? req.query.label : null;
 
+  let type: TicketType | null = null;
+  if (req.query.type !== undefined) {
+    if (typeof req.query.type !== 'string' || !isType(req.query.type)) {
+      badRequest(`type must be one of ${TICKET_TYPES.join(', ')}`, 'invalid_type');
+    }
+    type = req.query.type;
+  }
+
   let limit = 50;
   if (typeof req.query.limit === 'string') {
     const parsed = Number(req.query.limit);
@@ -99,7 +135,11 @@ app.get('/api/tickets', async (req, res) => {
     limit = Math.min(parsed, 200);
   }
 
-  res.json(await listTickets({ status: statuses, label, limit }));
+  res.json(await listTickets({ status: statuses, label, type, limit }));
+});
+
+app.get('/api/stories/next', async (_req, res) => {
+  res.json(await nextStory());
 });
 
 app.post('/api/tickets', async (req, res) => {
@@ -114,6 +154,10 @@ app.post('/api/tickets', async (req, res) => {
   }
   if (body.labels !== undefined) input.labels = optionalLabels(body.labels);
   if (body.created_by !== undefined) input.created_by = requireNonEmptyString(body.created_by, 'created_by');
+  if (body.type !== undefined) {
+    if (!isType(body.type)) badRequest(`type must be one of ${TICKET_TYPES.join(', ')}`, 'invalid_type');
+    input.type = body.type;
+  }
 
   res.status(201).json(await createTicket(input));
 });
@@ -121,8 +165,52 @@ app.post('/api/tickets', async (req, res) => {
 app.get('/api/tickets/:idOrKey', async (req, res) => {
   const ticket = await findTicket(req.params.idOrKey);
   if (!ticket) notFound(req.params.idOrKey);
-  const comments = await listComments(ticket.id, null);
-  res.json({ ...ticket, comments });
+  const [comments, relations] = await Promise.all([listComments(ticket.id, null), listRelations(ticket.id)]);
+  res.json({ ...ticket, relations, comments });
+});
+
+app.get('/api/tickets/:idOrKey/next', async (req, res) => {
+  const ticket = await findTicket(req.params.idOrKey);
+  if (!ticket) notFound(req.params.idOrKey);
+  const next = await nextWork(ticket.id);
+  if (!next) notFound(req.params.idOrKey);
+  res.json(next);
+});
+
+app.get('/api/tickets/:idOrKey/relations', async (req, res) => {
+  const ticket = await findTicket(req.params.idOrKey);
+  if (!ticket) notFound(req.params.idOrKey);
+  res.json(await listRelations(ticket.id));
+});
+
+app.post('/api/tickets/:idOrKey/relations', async (req, res) => {
+  const ticket = await findTicket(req.params.idOrKey);
+  if (!ticket) notFound(req.params.idOrKey);
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  if (!isRelationType(body.type)) badRequest(`type must be one of ${RELATION_TYPES.join(', ')}`);
+  const input: CreateRelationInput = { target: requireTarget(body.target), type: body.type };
+  if (body.seq !== undefined) {
+    if (typeof body.seq !== 'number' || !Number.isInteger(body.seq) || body.seq < 1) {
+      badRequest('seq must be a positive integer');
+    }
+    input.seq = body.seq;
+  }
+
+  res.status(201).json(await createRelation(ticket.id, input));
+});
+
+app.delete('/api/tickets/:idOrKey/relations', async (req, res) => {
+  const ticket = await findTicket(req.params.idOrKey);
+  if (!ticket) notFound(req.params.idOrKey);
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  if (!isRelationType(body.type)) badRequest(`type must be one of ${RELATION_TYPES.join(', ')}`);
+  const removed = await deleteRelation(ticket.id, { target: requireTarget(body.target), type: body.type });
+  if (!removed) {
+    throw new RuleError(404, 'not_found', `No ${body.type} relation from ${ticket.key} to ${String(body.target)}`);
+  }
+  res.status(204).end();
 });
 
 app.patch('/api/tickets/:idOrKey', async (req, res) => {
@@ -130,6 +218,7 @@ app.patch('/api/tickets/:idOrKey', async (req, res) => {
   if (!ticket) notFound(req.params.idOrKey);
 
   const body = (req.body ?? {}) as Record<string, unknown>;
+  if ('type' in body) badRequest('type cannot be changed', 'invalid_type');
   const input: UpdateTicketInput = {};
 
   if (body.status !== undefined) {
@@ -192,7 +281,7 @@ app.use('/api', (_req, res) => {
 });
 
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  if (err instanceof ApiError) {
+  if (err instanceof ApiError || err instanceof RuleError) {
     res.status(err.status).json({ error: { code: err.code, message: err.message } });
     return;
   }

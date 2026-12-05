@@ -126,7 +126,7 @@ main { max-width: 980px; margin: 0 auto; padding: 24px 16px 80px; }
 .form label { display: block; margin-bottom: 12px; font-size: 13px; color: var(--dim); }
 .form label input, .form label textarea { margin-top: 4px; color: var(--text); }
 
-.form-row { display: grid; grid-template-columns: 1fr 2fr 2fr; gap: 12px; }
+.form-row { display: grid; grid-template-columns: 1.2fr 1fr 1.6fr 1.6fr; gap: 12px; }
 
 .hint { color: var(--dim); font-size: 13px; margin: 0 0 14px; }
 .hint code { font-size: 12px; color: var(--text); background: rgba(255, 255, 255, 0.07); padding: 1px 5px; border-radius: 4px; }
@@ -198,6 +198,13 @@ tr.row:hover td { background: var(--hover); }
 .badge-done { color: var(--done); background: color-mix(in srgb, var(--done) 14%, transparent); }
 .badge-cancelled { color: var(--cancelled); background: color-mix(in srgb, var(--cancelled) 14%, transparent); }
 
+.badge-type { color: var(--dim); background: rgba(255, 255, 255, 0.06); }
+.badge-type-user_story { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.badge-type-design_task { color: #bc8cff; background: color-mix(in srgb, #bc8cff 16%, transparent); }
+.badge-type-code_task { color: var(--in-progress); background: color-mix(in srgb, var(--in-progress) 14%, transparent); }
+.badge-type-document_task { color: #79c0ff; background: color-mix(in srgb, #79c0ff 14%, transparent); }
+.badge-type-test_task { color: var(--done); background: color-mix(in srgb, var(--done) 14%, transparent); }
+
 .prio { font-size: 13px; text-transform: capitalize; white-space: nowrap; }
 .prio-high { color: var(--danger); font-weight: 600; }
 .prio-medium { color: var(--text); }
@@ -238,7 +245,48 @@ tr.row:hover td { background: var(--hover); }
 
 /* ----------------------------------------------------------- comments */
 
-.comments h2 { margin: 0; padding: 14px 20px; font-size: 15px; border-bottom: 1px solid var(--border); }
+.comments h2, .relations h2 { margin: 0; padding: 14px 20px; font-size: 15px; border-bottom: 1px solid var(--border); }
+
+.pipeline-wrap { padding: 14px 20px 4px; }
+.pipeline {
+  display: flex;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: inherit;
+  text-decoration: none;
+}
+.stage:hover { background: var(--hover); text-decoration: none; }
+.stage[data-status="done"] { border-color: color-mix(in srgb, var(--done) 55%, transparent); }
+.stage[data-status="in_progress"] { border-color: color-mix(in srgb, var(--in-progress) 55%, transparent); }
+.stage[data-status="open"] { border-color: color-mix(in srgb, var(--open) 40%, transparent); }
+.stage-name { font-weight: 600; font-size: 13px; }
+.stage-key { color: var(--accent); font-family: var(--mono); font-size: 12px; }
+.pipeline-count { margin: 8px 0 4px; color: var(--dim); font-size: 13px; }
+
+.relation-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--border);
+  color: inherit;
+  text-decoration: none;
+}
+.relation-row:hover { background: var(--hover); text-decoration: none; }
+.relation-dir { color: var(--dim); font-size: 13px; min-width: 8.5em; flex: none; }
+.relation-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 #d-comments { padding: 4px 20px; }
 #d-comments:empty::before { content: "No comments yet."; color: var(--dim); font-style: italic; padding: 12px 0; display: block; }
@@ -276,7 +324,8 @@ tr.row:hover td { background: var(--hover); }
 
 @media (max-width: 640px) {
   .form-row { grid-template-columns: 1fr; }
-  .cell-labels, th:nth-child(5) { display: none; } /* labels column is the first to go */
+  .pipeline { flex-direction: column; }
+  .cell-labels, th.col-labels { display: none; } /* labels column is the first to go */
   .detail-head h1 { min-width: 0; }
   .status-select { margin-left: 0; width: 100%; }
 }

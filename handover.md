@@ -1,6 +1,6 @@
 # Handover — Ticket System
 
-For the next development context. Written 2026-12-02, right after **Phase 3 (Polish & docs) was completed and committed** (`Phase 3`). **Updated 2026-12-03 with the Phase 5 design** (ticket types & relations — the story pipeline; see below). Since then, commit `d8e914d Agent roles` added the agent-facing docs in `Example usage/` (label-based workflow — Phase 5 supersedes parts of it).
+For the next development context. Written 2026-12-02, right after **Phase 3 (Polish & docs) was completed and committed** (`Phase 3`). **Updated 2026-12-03 with the Phase 5 design** (ticket types & relations — the story pipeline; see below). Since then, commit `d8e914d Agent roles` added the agent-facing docs in `Example usage/` (label-based workflow — Phase 5 supersedes parts of it). **Corrected 2026-12-05:** the agent loop is one task per timed run; the server picks the next story, and the task type picks the role (see §3 and §5). **Implemented 2026-12-05** (not committed).
 
 ## Where we are
 
@@ -11,9 +11,9 @@ For the next development context. Written 2026-12-02, right after **Phase 3 (Pol
 | 2 | Human UI (list + detail, polling) | ✅ done | `4eb1b1f Phase 2` |
 | **3** | **Polish & docs (seed, README quickstart, edge cases)** | ✅ done | `Phase 3` |
 | **4** | Agent ergonomics (optional, after v1 in use) | ⬜ not started — deferred behind Phase 5 | — |
-| **5** | **Ticket types & relations (story pipeline) — NEXT UP** | 📐 designed 2026-12-03, not implemented (design below) | — |
+| **5** | **Ticket types & relations (story pipeline)** | ✅ implemented 2026-12-05, not committed | — |
 
-Source of truth for remaining work: [docs/plan.md](docs/plan.md) (checkboxes). Spec: [docs/design.md](docs/design.md). **Phase 5's design lives in this file** (below) until it is ported into docs/design.md during implementation.
+[docs/plan.md](docs/plan.md) is the phase checklist. Spec of record: [docs/design.md](docs/design.md) (Phase 5 ported 2026-12-05). The design below is the brief that was implemented.
 
 **Phase 3 delivered:**
 - `scripts/seed.ts` + `npm run seed`: **wipe-and-reseed** (documented choice) — deletes all tickets/comments, inserts a fixed demo set with stable keys `AGT-1…6` (2 open, 1 in_progress, 2 done, 1 cancelled; 4 comments), resets both sequences. Idempotent: run twice → same demo.
@@ -26,11 +26,11 @@ Source of truth for remaining work: [docs/plan.md](docs/plan.md) (checkboxes). S
 
 ## Phase 5 — Design: ticket types & relations (the story pipeline)
 
-**Status:** designed 2026-12-03, **not implemented**. This section is the implementation brief — no code has been written for it yet; everything below is spec (DDL and API shapes are the contract).
+**Status:** designed 2026-12-03, corrected 2026-12-05, **implemented 2026-12-05**. The section below is the brief that was built. DDL and API shapes are the contract.
 
 ### The idea in one paragraph
 
-Tickets get a `type` and can be **related** to other tickets (`depends_on` / `dependent`). A **user story** is a container ticket: creating one auto-creates its four stage tasks — design → code → document → test — wired into a dependency chain. Agents are created **with a user story reference** (its key); each finds the first stage not yet complete, works it (`in_progress` → `done`, where “complete” = `done` in the ticket system’s vocabulary), and stops. Only one stage runs at a time per story; when all four stages are complete, the story itself can be marked `done`.
+Tickets get a `type` and can be **related** to other tickets (`depends_on` / `dependent`). A **user story** is a small feature: creating one auto-creates its four stage tasks — design → code → document → test — wired into a dependency chain. A timer starts a fresh agent for **one task**. The agent asks the server for the next user story, then for the next task on that story, and assumes the role that matches the task's `type`. It claims the task, does that stage, marks it `done`, and exits. The next timer firing continues the same story. When the story has no tasks left, that run marks the story `done`, and a later run starts the next story. Only one stage runs at a time per story. Local agents have about a 60k context, so a run never walks the rest of the pipeline.
 
 ### 1. Data model (changes to schema.sql)
 
@@ -70,7 +70,7 @@ CREATE INDEX IF NOT EXISTS relations_to_idx   ON ticket_relations (to_ticket_id)
 `POST /api/tickets` with `"type": "user_story"` runs **one transaction**:
 
 1. Insert the story ticket (`status: open`, `type: user_story`).
-2. Insert four task tickets in pipeline order, all starting `open` — titles `Design: <story title>`, `Code: …`, `Document: …`, `Test: …`; descriptions are boilerplate pointing at the story key and stage position; `created_by`/`updated_by`, plus `priority` and `labels`, inherited from the request.
+2. Insert four task tickets in pipeline order, all starting `open` — titles `Design: <story title>`, `Code: …`, `Document: …`, `Test: …`; descriptions are boilerplate pointing at the story key, the stage position, and the instruction to read the **story description** for the project to change and what done looks like. `created_by`/`updated_by`, plus `priority` and `labels`, are inherited from the request. There is no repo column: the human puts the project path and the definition of done in the story description.
 3. Insert **seven** relation edges:
    - story → each of the four tasks (`depends_on`, `seq` 1–4) — *the user story depends on all four*;
    - code → design, document → code, test → document (`depends_on`, `seq` 1) — *the stage chain*.
@@ -88,10 +88,25 @@ Keys are `AGT-<id>` as usual (a story created next gets AGT-7, its tasks AGT-8�
 | GET | `/api/tickets/:idOrKey/relations` | The same `relations` array on its own. |
 | POST | `/api/tickets/:idOrKey/relations` | `{ target: "AGT-9" \| 9, type: "depends_on"\|"dependent", seq? }` → 201 the created relation (canonicalized; `seq` defaults to max+1 for that source). |
 | DELETE | `/api/tickets/:idOrKey/relations` | `{ target, type }` → 204. |
-| GET | `/api/tickets/:idOrKey/next` | **The agent work endpoint** (below). |
+| GET | `/api/stories/next` | **Next user story** for a timed run (below). |
+| GET | `/api/tickets/:idOrKey/next` | **Next task on that story** (below). |
 | PATCH | `/api/tickets/:idOrKey` | Same fields as today, but now subject to the two transition gates (§4). |
 
-**`GET /api/tickets/:idOrKey/next`** — answers, in one call, the two questions an agent asks of a story (defined for any ticket: over its depends_on targets):
+**`GET /api/stories/next`** — the first of the two requests a timed run makes. → **200**
+
+```json
+{ "story": { …user_story summary, including type… } | null }
+```
+
+`story` is `null` when every user story is `done` or `cancelled`. Otherwise the server picks one open user story:
+
+1. **Started stories first.** A story is started when any of its four stage tasks is `in_progress`, `done`, or `cancelled`, including a story whose stages are all complete but which is itself still `open`. Finish that story before starting another, even when a not-yet-started story has higher priority.
+2. **Then not-started stories** (all four stages still `open`).
+3. Within a group: **priority** (`high` → `medium` → `low`), then **oldest** `created_at`.
+
+The run's second request is `GET /api/tickets/<story.key>/next`. Selection is server-side so every agent does not reimplement it.
+
+**`GET /api/tickets/:idOrKey/next`** — the next task on a known story (defined for any ticket: over its depends_on targets):
 
 ```json
 { "ticket": { …story summary… },
@@ -99,6 +114,8 @@ Keys are `AGT-<id>` as usual (a story created next gets AGT-7, its tasks AGT-8�
   "next": { …summary of the first depends_on target (in seq order) that is not done/cancelled… } | null,
   "all_complete": true }   // every depends_on target is done or cancelled → the story may be closed
 ```
+
+`next` is the first depends_on target in `seq` order that is not `done` or `cancelled`. When that task is already `in_progress`, it appears in **both** `in_progress` and `next`: that means **resume it**, not "someone else owns the story". A second concurrent run that tries to claim a different task on the same story gets `409 story_busy`.
 
 ### 4. Status transition rules (new — replaces v1’s “any → any”)
 
@@ -110,32 +127,50 @@ Two server-enforced gates on `PATCH`:
    - Tickets with no depends_on relations (i.e. all existing ones) are unaffected → fully backward compatible.
 2. **One `in_progress` per story.** A task may be set to `in_progress` only when **no other ticket sharing its user story** is already `in_progress`; otherwise → **409** `{ code: "story_busy", message: "AGT-8 is already in progress on story AGT-7" }`.
    - “Sharing its story” = linked to the same `user_story` via relations. Tasks with no story are exempt (normal last-write-wins claim, as today).
-   - Implemented **atomically** (a single UPDATE with a `NOT EXISTS` guard over sibling tasks, or an equivalent locked transaction) so two racing agents can’t both claim — “one at a time” is enforced, not just documented. The agent-side rule (§5) remains the first line of defense.
+   - **The ticket being updated is excluded from the check.** A resume `PATCH` of the same task back to `in_progress` succeeds. The guard is `NOT EXISTS` over *sibling* tasks (or an equivalent locked transaction), so two racing agents cannot claim two different tasks, and a crashed run does not stall the story.
+   - Implemented atomically so “one at a time” is enforced, not just documented. The agent-side rule (§5) remains the first line of defense.
 
 New error codes: `invalid_type` (400), `blocked_by_dependencies` (409), `story_busy` (409), `duplicate_relation` (409).
 
-### 5. Agent workflow (what the roles do now)
+### 5. Agent workflow (one task per timed run)
 
-An agent is created with three things: a **role**, a **name**, and **a user story key** (e.g. `AGT-7`). Role → type: designer→`design_task`, coder→`code_task`, documenter→`document_task`, tester→`test_task`.
+A timer runs one fresh agent. The run is given a base URL and nothing else about the work: the server chooses the story, and the task's `type` chooses the role. The agent does **that one task** and exits. The next firing continues the pipeline. This is what keeps each run inside a ~60k context.
+
+| `next.type` | Role file | Sign as |
+| --- | --- | --- |
+| `design_task` | `Example usage/roles/designer.md` | `agent:designer` |
+| `code_task` | `Example usage/roles/coder.md` | `agent:coder` |
+| `document_task` | `Example usage/roles/documenter.md` | `agent:documenter` |
+| `test_task` | `Example usage/roles/tester.md` | `agent:tester` |
 
 ```
-loop (gentle interval, back off when idle):
-  1. GET /tickets/<story>/next
-  2. in_progress non-empty? → another agent is on this story; do not proceed (stop or wait).
-  3. next == null? → all stages complete: if you are the tester, PATCH the story to done (the gate now allows it); otherwise stop.
-  4. next.type != your type? → not your stage (the pipeline is ahead of or behind you); stop. Never skip ahead.
-  5. CLAIM: PATCH /tickets/<next.key> { "status": "in_progress", "updated_by": "<you>" } — on 409, stop.
-  6. READ: GET the ticket (full) + the previous stage’s deliverable comment (next’s depends_on target, if any).
-  7. WORK: do the work; post a summary comment (author = <you>).
-  8. CLOSE: PATCH → done. The server verifies the previous stage is done; on 409, re-GET and stop — don’t retry blindly.
-  9. Stop — your stage is complete; the orchestrator creates the next agent for the same story.
+one timer firing:
+  1. GET /stories/next
+     story == null → nothing to do; exit.
+  2. GET /tickets/<story.key>/next
+  3. all_complete and next == null → PATCH the story to done; exit.
+     (This repairs a run that finished the last task and died before closing the story.
+      The following firing then receives the next story.)
+  4. in_progress contains a ticket other than next → stop (a second run is on this story).
+  5. ROLE = the role file for next.type. Sign as that role's name.
+  6. CLAIM or RESUME: PATCH /tickets/<next.key> { "status": "in_progress", "updated_by": "<you>" }
+     — also sent when next is already in_progress (resume). On 409, stop.
+  7. READ: GET the task (full) and the story description (project path + definition of done).
+     Read the previous stage's deliverable comment (next's depends_on target, if any).
+  8. WORK: do only this stage; post a summary comment (author = <you>).
+  9. CLOSE: PATCH the task → done. On 409 blocked_by_dependencies, re-GET and stop — don’t retry blindly.
+ 10. If this task was the last incomplete stage, PATCH the story → done.
+ 11. Exit. Do not start the next stage in this run.
 ```
 
-**Failure flow (tester):** test fails → post a detailed comment; PATCH the at-fault stage (usually `code`) back to `open`; **PATCH your own test ticket back to `open` too** (so the story isn’t “busy”); stop. The orchestrator then creates a coder agent for the same story; `/next` finds the re-opened code first (design is done). After the fix, a new tester agent claims `test` and re-tests. The story is not complete until a clean pass.
+**Failure flow (tester):** test fails → post a detailed comment; PATCH the at-fault stage (usually `code`) back to `open`; **PATCH your own test ticket back to `open` too** (so the story isn’t “busy”); stop. The next firing's `/next` returns the re-opened code task (design is already `done`). After the fix, a later firing claims `test` and re-tests. The story is not complete until a clean pass.
 
-- The old `?status=open&label=<stage>` polling workflow **remains valid for standalone generic tasks** (`type: task`); the story pipeline is driven by the story key, not label polling.
+**Runner script.** `scripts/run-next.ts` performs steps 1–3 and prints the story key, task key, `type`, role file, and signing name (or `story: null` when idle). The operator's timer invokes their own local agent with that prompt. The repo does not choose or embed an agent binary. One invocation, one task.
+
+- The old `?status=open&label=<stage>` polling workflow **remains valid for standalone generic tasks** (`type: task`). The story pipeline does not use it.
 - The `story:<slug>` label mechanism in AGENTS.md §2 is **superseded by relations** — structure lives in the database, not labels. Labels remain for free-form tagging.
-- **Story closure:** recommended — the tester marks the story `done` as its final step (fully agent-driven); a human can always do it from the UI.
+- **Story closure** is part of the run that finishes the last stage, and of a later run that finds `all_complete`. A human can always do it from the UI.
+- **Where the work happens** is the story description (project path and definition of done). Stage boilerplate only points at the story.
 
 ### 6. UI changes (public/index.html, same vanilla-JS constraints)
 
@@ -148,9 +183,9 @@ loop (gentle interval, back off when idle):
 
 Keep wipe-and-reseed idempotency + stable keys. Keep AGT-1…6 as generic `task` tickets (the old label workflow demo) and add a **mid-pipeline story**:
 
-- AGT-7 `user_story` “Login page” — open
+- AGT-7 `user_story` “Login page” — open. Its description names a project path and what done looks like, so a timed run has something to resume against.
 - AGT-8 `design_task` — done (agent:designer’s spec comment)
-- AGT-9 `code_task` — in_progress (agent:coder, progress comment)
+- AGT-9 `code_task` — in_progress (agent:coder, progress comment). This is the resume case: `GET /api/stories/next` returns AGT-7, and `/next` returns AGT-9 in both `in_progress` and `next`.
 - AGT-10 `document_task` — open · AGT-11 `test_task` — open
 - The seven relations from §2 + a few comments.
 
@@ -158,16 +193,17 @@ Update the README Scripts table and this file when done.
 
 ### 8. Implementation checklist (in suggested order)
 
-- [ ] schema.sql: `type` column (CREATE + idempotent ALTER), `ticket_relations` table + indexes
-- [ ] src/types.ts: `TicketType`, `Relation`, DTO fields (`type` on create; relations/next response shapes)
-- [ ] src/db.ts: row mappers; story creation transaction (§2); relations CRUD + `next` query; the two transition gates (§4)
-- [ ] src/server.ts: routes — `?type=` filter, `type` on create, relations + next endpoints; new error codes
-- [ ] public/index.html + style.css: type select/column/badge, relations card, pipeline strip
-- [ ] scripts/seed.ts: the story demo set (§7)
-- [ ] docs/design.md: **port this design** (data model, API table, decisions) — it is the spec of record
-- [ ] docs/plan.md: add a Phase 5 section mirroring the checklist above
-- [ ] Example usage/AGENTS.md: rewrite §2 (story & stage model) + §3 workflow for the story-key flow; update roles/*.md “When it’s your turn” / “How you work”
-- [ ] README.md: API at a glance + a story example
+- [x] schema.sql: `type` column (CREATE + idempotent ALTER), `ticket_relations` table + indexes
+- [x] src/types.ts: `TicketType`, `Relation`, DTO fields (`type` on create; relations, `/stories/next`, and `/next` response shapes)
+- [x] src/db.ts: row mappers; story creation transaction (§2); relations CRUD; `stories/next` selection (§3); `next` query; the two transition gates (§4), with `story_busy` excluding the ticket being updated
+- [x] src/server.ts: routes — `?type=` filter, `type` on create, relations, `GET /api/stories/next`, `GET /api/tickets/:idOrKey/next`; new error codes
+- [x] scripts/run-next.ts: one invocation does `GET /api/stories/next` then `/next` and prints story, task, type, role file, and signing name (§5). Does not launch an agent.
+- [x] public/index.html + style.css: type select/column/badge, relations card, pipeline strip
+- [x] scripts/seed.ts: the story demo set (§7), including the in_progress resume case
+- [x] docs/design.md: **port this design** (data model, API table, decisions) — it is the spec of record
+- [x] docs/plan.md: expand the Phase 5 pointer into a checklist mirroring the items above
+- [x] Example usage/AGENTS.md and README.md: rewrite for the two-request, one-task-per-run loop. Update roles/*.md “When it’s your turn” / “How you work” so each role is invoked for a single ticket of its type and does not poll labels.
+- [x] README.md: API at a glance + a story example, including `GET /api/stories/next`
 
 ### 9. Key decisions & rationale
 
@@ -178,21 +214,28 @@ Update the README Scripts table and this file when done.
 | `seq` on relations | “First incomplete” must be deterministic; the pipeline order is data, not agent-side hardcoding. |
 | Gate **entry to `done`** only (not leaving it) | The tester’s failure flow re-opens stages; the invariant self-heals, and a story with a re-opened stage simply can’t be closed until it is redone. |
 | `cancelled` counts as complete for the gates | Work no longer wanted shouldn’t block the chain; a human makes that call. |
-| Server-side `story_busy` guard (atomic) | Last-write-wins means two agents can race a claim; an atomic check makes “one task at a time” real, not just documented. |
+| Server-side `story_busy` guard (atomic), excluding the ticket being updated | Last-write-wins means two agents can race a claim; an atomic check makes “one task at a time” real. Excluding self means a resume of the same task does not 409, so a crashed run does not stall the story. |
 | `type` is immutable after creation | Changing a ticket’s type mid-pipeline would break role routing and chain semantics; cancel + recreate is the escape hatch. |
 | The story stays `open` until all stages are done (never `in_progress`) | It is a container; progress is derived from its tasks. |
+| One task per timer run; the role comes from `next.type` | Local agents have about a 60k context. A fresh run per stage spends that budget on one small task. The server picks the story (`GET /api/stories/next`); the agent is not started with a story key or a fixed role. |
+| Started stories are finished before a new story starts | “Finish this story, then the next one.” A higher-priority story that has not started waits behind a story that already has progress. |
+| `in_progress` on the selected task means resume | Treating any `in_progress` as a foreign claim would wedge the pipeline after a crash. A *different* `in_progress` ticket still means stop. |
+| No repo / workdir column | The story description carries the project path and the definition of done. Stage descriptions point at the story. |
+| `scripts/run-next.ts` does not launch the agent | The operator's timer supplies the local agent command. The script only resolves the next task and the role prompt. |
+| Cancelling a user story does **not** cascade to its tasks (v1) | Keep cancellation manual; say so in AGENTS.md. |
+| No extra “re-open stage” / “cancel stage” controls | The status select already allows both. A blocked story-close still surfaces through the existing error toast. |
 
-### 10. Open questions (decide at implementation time)
+### 10. Open questions
 
-- Should cancelling a user story cascade-cancel its four tasks? Leaning **no** for v1 (keep it manual; note in AGENTS.md).
-- Should the UI add explicit “re-open stage” / “cancel stage” affordances beyond the status select? (The select already allows both; a hint may suffice.)
+None. The two questions left open on 2026-12-03 (cascade-cancel, extra stage buttons) are decided in §9.
 
 ### Done when (Phase 5)
 
 - Fresh DB: `npm run setup` → the seed shows a story + four tasks with relations; the UI renders the pipeline strip live.
 - Existing DB (the current one, AGT-1…6): `npm run db:schema` adds the column/table **without data loss**; all old tickets are `task`; their API behavior is unchanged.
-- curl: create a user story → 201 with the story + `created[4]`; all seven edges exist; PATCH a code task to `done` before design is done → 409 `blocked_by_dependencies`; two concurrent claims on the same story → exactly one succeeds, the other 409 `story_busy`; four sequential agent-style runs complete the pipeline and close the story.
-- The agent docs (AGENTS.md + roles) describe the new flow and work end-to-end against the live server.
+- curl: create a user story → 201 with the story + `created[4]`; all seven edges exist; PATCH a code task to `done` before design is done → 409 `blocked_by_dependencies`; two concurrent claims on different tasks of the same story → exactly one succeeds, the other 409 `story_busy`; a second PATCH of the same `in_progress` task to `in_progress` succeeds (resume). `GET /api/stories/next` returns a started story ahead of a higher-priority story that has not started. Four sequential one-task runs complete the pipeline; the run that finishes the last stage marks the story `done`; the next `GET /api/stories/next` moves on.
+- `scripts/run-next.ts` prints the story, the task, the type, and the role file for the seed's in-progress code task, and prints `story: null` when nothing is open.
+- The agent docs (`Example usage/README.md`, `AGENTS.md`, and `roles/`) describe the one-task loop and match the API.
 
 ## Quickstart (verified state)
 
@@ -203,7 +246,7 @@ Update the README Scripts table and this file when done.
   ```bash
   node --env-file=.env -e "import('pg').then(async ({default: pg}) => { const p = new pg.Pool({connectionString: process.env.DATABASE_URL}); console.log((await p.query('SELECT 1')).rows); await p.end(); })"
   ```
-- **Current DB state:** exactly the seed set — 6 tickets `AGT-1…6` + 4 comments; sequences at 6/4, so the next created ticket is `AGT-7`.
+- **Current DB state:** the Phase 5 seed — 11 tickets `AGT-1…11` (AGT-1…6 generic tasks, AGT-7 user story with design done and code in progress) + 6 comments + 7 relations. Sequences sit at 11 / 6, so the next created ticket is `AGT-12`.
 - **Git:** branch `main`, tree clean, do **not** push. Commit style is short: `phase 0` / `Phase 1` / `Phase 2` / `Phase 3`.
 
 ## Repo map
@@ -211,15 +254,16 @@ Update the README Scripts table and this file when done.
 | Path | What it is |
 |---|---|
 | `src/server.ts` | Express 5 app: all `/api/*` routes + serves `public/` at `/`. Binds 127.0.0.1:4000. Fails fast at startup if DB unreachable/schema missing. |
-| `src/db.ts` | pg pool + all SQL (tickets, comments) + `assertDatabaseReady()` startup gate. List endpoint: `?status=&label=&limit=` (max 200) → `{tickets, total}`, omits description/comments. |
+| `src/db.ts` | pg pool + SQL (tickets, comments, relations, gates) + `assertDatabaseReady()` startup gate. List: `?status=&label=&type=&limit=` (max 200). |
 | `src/types.ts` | `Ticket`, `Comment`, status/priority unions, API DTOs. |
 | `public/index.html` | The whole UI: single page, inline vanilla JS (~560 lines). Hash routing `#/` and `#/ticket/:idOrKey`. |
 | `public/style.css` | Hand-written dark theme (~280 lines), status colors, responsive. |
 | `schema.sql` + `scripts/apply-schema.ts` | Schema; `npm run db:schema` applies it (idempotent-ish, no psql needed). |
-| `scripts/seed.ts` | Wipe-and-reseed demo data (AGT-1…6 + 4 comments, stable keys, sequences reset). |
+| `scripts/seed.ts` | Wipe-and-reseed demo data (AGT-1…11, 6 comments, 7 relations, stable keys, sequences reset). |
+| `scripts/run-next.ts` | `npm run next`. Prints the next story/task/role as JSON. Closes a story that has no tasks left. Does not launch an agent. |
 | `docs/design.md` | Spec: data model, API contract, UI spec, key decisions. |
 | `docs/plan.md` | Phased checklist — the roadmap. |
-| `Example usage/` | Agent-facing docs (commit `d8e914d`): `AGENTS.md` operating manual, `README.md` human setup guide, `roles/{designer,coder,documenter,tester}.md`. Currently **label-based** (stage labels + `story:<slug>`); Phase 5 rewrites them for types + relations. |
+| `Example usage/` | Agent-facing docs: `AGENTS.md`, `README.md`, `roles/{designer,coder,documenter,tester}.md`. Rewritten for the timed loop: next story, next task, role taken from the task type, one task per run. |
 | `.env` / `.env.example` | `DATABASE_URL`, `PORT=4000`. Loaded via built-in `node --env-file=.env` (no dotenv). |
 
 ## Conventions & decisions to preserve
@@ -245,4 +289,6 @@ Hard constraints from the docs: **no JS build step, vanilla JS UI, minimal deps*
 
 ## Next up
 
-**Phase 5 — implement the design above.** Work through its §8 checklist in order (schema → types → db → server → UI → seed → docs). Phase 4 stays optional and deferred; if `agent-client.ts` is ever built, build it against the Phase 5 API (story key + `type`) rather than the old label polling.
+Phase 5 is implemented and not committed. Phase 4 stays optional. If `agent-client.ts` is ever built, build it against `GET /api/stories/next`, `GET /api/tickets/:idOrKey/next`, and task `type`, not the old label polling.
+
+**Verified 2026-12-05:** `npm run db:schema` on the existing 6-ticket database added `type` (all `task`) and `ticket_relations` without dropping rows. After seed: `GET /api/stories/next` returns AGT-7; `/next` returns AGT-9 in both `in_progress` and `next`; resume PATCH succeeds; a second task on that story gets `409 story_busy`; code cannot be marked `done` before design; two concurrent claims produce one 200 and one 409; a started story beats a higher-priority unstarted story; four sequential stage closes let the story be marked `done`. `npm run next` prints the coder role for the seed, `{ "story": null }` when nothing is open, and `{ "closed": true }` when the stages are already done. Headless Chrome created a user story, showed “0 of 4 stages complete”, showed the blocked-done toast, and opened the design stage.

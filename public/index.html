@@ -29,6 +29,16 @@
           <textarea id="f-desc" rows="4" placeholder="Optional context for whoever picks this up…"></textarea>
         </label>
         <div class="form-row">
+          <label>Type
+            <select id="f-type">
+              <option value="task" selected>Task</option>
+              <option value="user_story">User story</option>
+              <option value="design_task">Design task</option>
+              <option value="code_task">Code task</option>
+              <option value="document_task">Document task</option>
+              <option value="test_task">Test task</option>
+            </select>
+          </label>
           <label>Priority
             <select id="f-priority">
               <option value="low">Low</option>
@@ -43,7 +53,8 @@
             <input id="f-name" placeholder="optional — attributes your changes" />
           </label>
         </div>
-        <p class="hint">Labels let agents filter for their own work, e.g. <code>summarizer</code>. Your name is saved in this browser and used for tickets, comments and status changes you make.</p>
+        <p id="f-type-hint" class="hint hidden">This will also create its design, code, document and test tasks.</p>
+        <p class="hint">Labels let agents filter for their own work, e.g. <code>summarizer</code>. A user story is a small feature: the server creates its four stage tasks. Your name is saved in this browser and used for tickets, comments and status changes you make.</p>
         <div class="form-actions">
           <button type="submit" class="btn primary">Create ticket</button>
           <button type="button" class="btn" id="cancel-new-ticket">Cancel</button>
@@ -56,9 +67,10 @@
             <tr>
               <th>Key</th>
               <th>Title</th>
+              <th>Type</th>
               <th>Status</th>
               <th>Priority</th>
-              <th>Labels</th>
+              <th class="col-labels">Labels</th>
               <th class="right">Updated</th>
             </tr>
           </thead>
@@ -94,6 +106,11 @@
           <div id="d-description" class="description empty"></div>
         </div>
 
+        <section id="d-relations" class="card relations hidden">
+          <h2>Relations</h2>
+          <div id="d-relation-body"></div>
+        </section>
+
         <section class="card comments">
           <h2 id="d-comment-count">Comments</h2>
           <div id="d-comments"></div>
@@ -119,6 +136,15 @@
     const POLL_MS = 5000;
     const STATUSES = ['open', 'in_progress', 'done', 'cancelled'];
     const STATUS_LABELS = { open: 'Open', in_progress: 'In progress', done: 'Done', cancelled: 'Cancelled' };
+    const TYPE_LABELS = {
+      task: 'Task',
+      user_story: 'Story',
+      design_task: 'Design',
+      code_task: 'Code',
+      document_task: 'Document',
+      test_task: 'Test',
+    };
+    const STAGE_TYPES = ['design_task', 'code_task', 'document_task', 'test_task'];
     const NAME_KEY = 'ticket-system:name';
 
     const state = {
@@ -311,6 +337,7 @@
       const tr = el('tr', { class: 'row', onclick: () => (location.hash = `#/ticket/${enc(t.key)}`) },
         el('td', { class: 'cell-key' }, t.key),
         el('td', { class: 'cell-title' }, t.title),
+        el('td', {}, typeBadge(t.type)),
         el('td', {}, statusBadge(t.status)),
         el('td', { class: `prio prio-${t.priority}` }, t.priority),
         el('td', { class: 'cell-labels' }, ...t.labels.map(labelChip)),
@@ -329,6 +356,10 @@
 
     function statusBadge(status) {
       return el('span', { class: `badge badge-${status}` }, STATUS_LABELS[status] || status);
+    }
+
+    function typeBadge(type) {
+      return el('span', { class: `badge badge-type badge-type-${type || 'task'}` }, TYPE_LABELS[type] || type || 'Task');
     }
 
     function labelChip(label) {
@@ -367,6 +398,7 @@
       if (state.detailTicketId !== data.id) {
         state.detailTicketId = data.id;
         state.commentIds = new Set();
+        $('#d-relation-body').dataset.signature = '';
       }
       state.detail = data;
       renderDetail(data);
@@ -388,15 +420,18 @@
 
       // Meta row: priority, labels, attribution. Rebuild only when it changes.
       const meta = $('#d-meta');
-      const signature = JSON.stringify([t.priority, t.labels, t.created_by, t.updated_by]);
+      const signature = JSON.stringify([t.type, t.priority, t.labels, t.created_by, t.updated_by]);
       if (meta.dataset.signature !== signature) {
         meta.dataset.signature = signature;
         meta.replaceChildren(
+          typeBadge(t.type),
           el('span', { class: `badge prio-badge prio-${t.priority}` }, t.priority),
           ...t.labels.map(labelChip),
           el('span', { class: 'meta-text' }, `created by ${t.created_by} · updated by ${t.updated_by}`),
         );
       }
+
+      renderRelations(t);
 
       // Description (plain text, pre-wrap).
       const desc = $('#d-description');
@@ -406,6 +441,47 @@
       }
 
       renderComments(t.comments);
+    }
+
+    function renderRelations(t) {
+      const card = $('#d-relations');
+      const relations = Array.isArray(t.relations) ? t.relations : [];
+      const show = relations.length > 0 || t.type === 'user_story';
+      card.classList.toggle('hidden', !show);
+      if (!show) return;
+
+      const body = $('#d-relation-body');
+      const signature = JSON.stringify(relations.map((r) => [r.type, r.seq, r.ticket.key, r.ticket.status, r.ticket.title, r.ticket.type]));
+      if (body.dataset.signature === signature) return;
+      body.dataset.signature = signature;
+
+      const stages = relations
+        .filter((r) => r.type === 'depends_on' && STAGE_TYPES.includes(r.ticket.type))
+        .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+      const complete = stages.filter((s) => s.ticket.status === 'done' || s.ticket.status === 'cancelled').length;
+
+      const pipeline = t.type === 'user_story' && stages.length > 0
+        ? el('div', { class: 'pipeline-wrap' },
+            el('ol', { class: 'pipeline' }, ...stages.map((s) =>
+              el('a', { class: 'stage', href: `#/ticket/${enc(s.ticket.key)}`, 'data-status': s.ticket.status },
+                el('span', { class: 'stage-name' }, TYPE_LABELS[s.ticket.type] || s.ticket.type),
+                el('span', { class: 'stage-key' }, s.ticket.key),
+                statusBadge(s.ticket.status),
+              ),
+            )),
+            el('p', { class: 'pipeline-count' }, `${complete} of ${stages.length} stages complete`),
+          )
+        : null;
+
+      const rows = relations.map((r) =>
+        el('a', { class: 'relation-row', href: `#/ticket/${enc(r.ticket.key)}` },
+          el('span', { class: 'relation-dir' }, r.type === 'depends_on' ? 'depends on' : 'is dependent of'),
+          el('span', { class: 'cell-key' }, r.ticket.key),
+          el('span', { class: 'relation-title' }, r.ticket.title),
+          statusBadge(r.ticket.status),
+        ),
+      );
+      body.replaceChildren(...(pipeline ? [pipeline, ...rows] : rows));
     }
 
     function renderComments(comments) {
@@ -486,13 +562,16 @@
     // ------------------------------------------------------------------------
     $('#new-ticket-btn').addEventListener('click', () => toggleForm(true));
     $('#cancel-new-ticket').addEventListener('click', () => toggleForm(false));
+    $('#f-type').addEventListener('change', () => {
+      $('#f-type-hint').classList.toggle('hidden', $('#f-type').value !== 'user_story');
+    });
 
     $('#new-ticket-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const title = $('#f-title').value.trim();
       if (!title) { toast('Title is required'); return; }
 
-      const body = { title };
+      const body = { title, type: $('#f-type').value };
       const description = $('#f-desc').value.trim();
       if (description) body.description = description;
       const priority = $('#f-priority').value;
@@ -512,6 +591,8 @@
         // Reset the form (keep the name for next time).
         $('#f-title').value = '';
         $('#f-desc').value = '';
+        $('#f-type').value = 'task';
+        $('#f-type-hint').classList.add('hidden');
         $('#f-priority').value = 'medium';
         $('#f-labels').value = '';
         toggleForm(false);

@@ -5,9 +5,9 @@ the second of four stages.
 
 | | |
 | --- | --- |
-| Stage label | `code` |
+| Task type | `code_task` |
 | Sequence position | **2nd** of 4 — design → code → document → test |
-| Prerequisite | the story's `design` ticket is `done` |
+| Prerequisite | the story's design task is `done` (the server enforces this) |
 
 ## Your job
 
@@ -20,10 +20,7 @@ and only where the code isn't self-evident.
 
 ## When it's your turn
 
-Only when the same story's **`design`** ticket is `done`. To check: read your
-ticket's story label (`story:<slug>`), query `GET /tickets?label=story:<slug>`,
-find the ticket carrying the `design` label, and confirm its status is `done`. If it
-isn't done yet, **skip this ticket for now** and keep polling.
+A timer starts you with **one** `code_task`, and only once design is `done`. You will not be handed a later stage. If you `PATCH` this task to `done` while design is still open, the server responds `409 blocked_by_dependencies`. Do not look for other tickets.
 
 ## Your deliverable
 
@@ -33,11 +30,11 @@ This unblocks the documenter's stage.
 
 ## How you work
 
-1. Poll `GET /tickets?status=open&label=code`.
-2. For each, confirm the story's `design` ticket is `done`; if not, skip it.
-3. Claim one: `PATCH` → `{ "status": "in_progress", "updated_by": "<you>" }`.
-4. Read the design spec (the story's `design` ticket comments) + your own ticket.
-5. Implement; add minimal code comments only.
-6. Post a summary comment (`author` = your name); set `done`.
+1. You were given one task key. Do not poll.
+2. Claim or resume: `PATCH` → `{ "status": "in_progress", "updated_by": "<you>" }`. If it is already `in_progress`, send the same PATCH. On 409, stop.
+3. Read the story description (project path and what done looks like) and the design task's comments. Your `depends_on` relation points at that design task.
+4. Implement. Code comments only.
+5. Post a summary comment (`author` = your name) and set `done`. On 409, stop.
+6. Stop. The next firing picks up the document task.
 
-Sign every comment and status change with your agent name (e.g. `agent:coder`).
+Sign every comment and status change as `agent:coder`.

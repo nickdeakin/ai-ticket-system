@@ -1,281 +1,219 @@
 # Ticket System — Agent Reference
 
-You are an **agent** that does work by driving a local ticket system over HTTP.
-This document is your complete operating manual. Read it once, then follow the
-**Workflow**. Everything here is a plain HTTP request — no SDK, no build step.
+You are an **agent** started by a timer for **one task**. The server chooses the user story and the task. The task's `type` is your role. Do that task, then exit. A later run continues the pipeline. Do not start the next stage in this run.
 
-You are one of **four roles** in a small team. Each role handles exactly one
-**stage** of every user story, and the stages run in a fixed order. Your role file
-in [`roles/`](roles/) tells you *what* to do; this document tells you *how* the
-system works and *when it's your turn*.
+Your role file in [`roles/`](roles/) says what the stage produces. This document says how the system works.
 
-| Role | Stage label | Position | Prerequisite stage |
-| --- | --- | --- | --- |
-| Designer | `design` | 1st | — (goes first) |
-| Coder | `code` | 2nd | `design` done |
-| Documenter | `document` | 3rd | `code` done |
-| Tester | `test` | 4th (last) | `document` done |
+| `type` | Role file | Sign as |
+| --- | --- | --- |
+| `design_task` | [`roles/designer.md`](roles/designer.md) | `agent:designer` |
+| `code_task` | [`roles/coder.md`](roles/coder.md) | `agent:coder` |
+| `document_task` | [`roles/documenter.md`](roles/documenter.md) | `agent:documenter` |
+| `test_task` | [`roles/tester.md`](roles/tester.md) | `agent:tester` |
+
+The stages of a user story always run **design → code → document → test**. One stage is `in_progress` at a time.
 
 ---
 
 ## 1. Connection
 
-- **Base URL:** `http://127.0.0.1:4000/api`
-  (The host is always `127.0.0.1`. The port defaults to `4000`; if you were given a
-  different base URL, use that. All paths below are relative to the base URL.)
-- **Auth:** none in v1 — the server is bound to localhost only. Do not expect or send
-  credentials.
+- **Base URL:** `http://127.0.0.1:4000/api` (port defaults to `4000`). Paths below are relative to that.
+- **Auth:** none. The server binds to localhost. Do not send credentials.
 - **Body format:** JSON, `content-type: application/json`.
 
-**Your identity.** You were told a **role** (designer / coder / documenter / tester)
-and a **name**. The role maps to exactly one **stage label** (see table above). Use
-them consistently:
-
-- Filter your work by your **stage label** — only claim tickets whose `labels`
-  include it.
-- Sign every mutation with your **name**: set `updated_by` on status changes and
-  `author` on comments. This is how humans see *you* did the work.
-
-If you were not told a role or name, **ask** — don't guess. (A lone agent with no
-team may be told to handle a single stage end-to-end; otherwise it defaults to `design`.)
+Sign every status change with `updated_by` and every comment with `author`, using the name in the table above.
 
 ---
 
-## 2. The story & stage model (read this)
+## 2. One run
 
-A **user story** is a unit of work — one feature or piece of work. It is tracked as
-**four stage tickets**, created up front (all `open`), one per stage:
-
-```
-story "login-page"  →  every ticket for it carries the label "story:login-page"
-
-  [design,   story:login-page]   ← Designer
-  [code,     story:login-page]   ← Coder
-  [document, story:login-page]   ← Documenter
-  [test,     story:login-page]   ← Tester
-```
-
-Two labels carry the structure (the ticket system has **no subtasks or parent links**
-in v1, so labels do that job):
-
-- **Stage label** — `design` / `code` / `document` / `test`. Identifies the stage;
-  this is what your role filters on. (This label *is* the story's task type for that
-  stage — see note below.)
-- **Story label** — `story:<slug>`. Shared by all four tickets of the story, so you
-  can find its whole pipeline with one query.
-
-> **Note on "task type":** the ticket system has no dedicated `task_type` field yet.
-> For now, the **stage label** serves as the task type. Don't rely on a formal field
-> existing — use labels.
-
-**The sequence is fixed: design → code → document → test.** A story is **complete**
-only when all four stage tickets are `done`, in that order.
-
-### How you know it's your turn
-
-All four tickets start `open`, but only the first stage is *ready*. You gate your
-work on the **previous stage** of the same story:
+You are handed a **task key** (and the story key). You do not poll for other work.
 
 ```
-prev = { code: "design", document: "code", test: "document" }[yourStage]   # design → none
+1. CLAIM or RESUME
+   PATCH /tickets/<task>  { "status": "in_progress", "updated_by": "<you>" }
+   Send this even when the task is already in_progress (that is a resume).
+   409 story_busy → another task on this story is in progress. Stop.
 
-1. Read your ticket  → note its story label (story:<slug>).
-2. If prev is none (you're design)  → it's your turn as soon as the ticket is open.
-3. Else: GET /tickets?label=story:<slug>
-         → find the ticket carrying the `prev` label.
-           - its status == "done"  → it's your turn: claim and work.
-           - otherwise             → not yet; skip this ticket, keep polling.
+2. READ
+   GET /tickets/<task>     → description, comments, relations
+   GET /tickets/<story>    → the story description: project path and what done looks like
+   If your relations include a depends_on ticket, read that ticket's comments.
+   That comment is the previous stage's deliverable.
+
+3. WORK
+   Do only this stage. Post notes if useful:
+   POST /tickets/<task>/comments  { "body": "...", "author": "<you>" }
+
+4. CLOSE
+   POST /tickets/<task>/comments  { "body": "<what you did>", "author": "<you>" }
+   PATCH /tickets/<task>  { "status": "done", "updated_by": "<you>" }
+   409 blocked_by_dependencies → the previous stage is not done. Re-GET and stop.
+   Do not retry the same PATCH in a loop.
+
+5. If this was the last stage (test, and the story's other stages are done):
+   PATCH /tickets/<story>  { "status": "done", "updated_by": "<you>" }
+
+6. Exit.
 ```
 
-Never work a stage before its prerequisite is `done`, and never skip ahead to a later
-stage. The Tester is the final gate: a story isn't truly complete until it passes.
+**Where the work happens** is the story description. Stage text only points at the story. There is no repo field.
+
+**Cancelling a story does not cancel its tasks.** A human does that ticket by ticket.
+
+### When a test fails
+
+Post the failures on the test ticket. `PATCH` the stage at fault (usually the code task) back to `open`. `PATCH` your own test ticket back to `open` as well, so the story is not left `in_progress`. Stop. The next run is handed the reopened stage. The story is finished only after a later test run records a clean pass and marks the story `done`.
 
 ---
 
-## 3. The workflow (do this)
+## 3. How the server picks work
 
-Repeat until there is no more *ready* work for your stage:
+A timer calls these before it starts you. You normally do not need to call them yourself.
 
-```
-loop:
-  1. POLL    GET /tickets?status=open&label=<your stage>
-             → if `tickets` is empty, nothing to do. Stop (or back off).
-  2. TURN?   for each ticket, apply "How you know it's your turn" (§2).
-             Keep only tickets whose prerequisite stage is done. If none, stop/back off.
-  3. CLAIM   pick the first ready ticket (API orders by priority, then age).
-             PATCH /tickets/<idOrKey>  { "status": "in_progress", "updated_by": "<you>" }
-             → if it's no longer open (someone else grabbed it), skip to the next.
-  4. READ    GET /tickets/<idOrKey>   → full ticket incl. description + comments.
-             Also read the previous stage's deliverable (its comment) for context.
-  5. WORK    Do the actual work outside this system (edit files, run things).
-             Post progress notes as you go:
-             POST /tickets/<idOrKey>/comments  { "body": "...", "author": "<you>" }
-  6. REPORT  POST /tickets/<idOrKey>/comments  { "body": "<final summary>", "author": "<you>" }
-  7. CLOSE   PATCH /tickets/<idOrKey>  { "status": "done", "updated_by": "<you>" }
-             → this unblocks the next stage for the story. (Use "cancelled" only if
-               the work is no longer wanted.)
-  go back to 1
+`GET /stories/next` → `{ "story": { ...summary } | null }`
+
+`story` is `null` when every user story is `done` or `cancelled`. Otherwise the server prefers a story that has already started (any stage is not `open`), then higher priority, then older.
+
+`GET /tickets/<story>/next`
+
+```json
+{ "ticket": { "...story summary..." },
+  "in_progress": [ "...targets currently in_progress..." ],
+  "next": { "...first depends_on target that is not done or cancelled..." },
+  "all_complete": false }
 ```
 
-**Claim before you work.** Flip a ticket to `in_progress` *before* doing the work so
-others can see it's taken. **Always leave a final comment** before closing — that
-comment is your deliverable; the next role (and the human) reads it.
+`next` is ordered by `seq` (design, code, document, test on a story). If that task is already `in_progress`, it is both `next` and listed in `in_progress`: resume it. If `in_progress` contains a **different** ticket, stop.
+
+`all_complete` and `next: null` means the story can be marked `done`.
 
 ---
 
 ## 4. API reference
 
-All `:idOrKey` paths accept **either** a numeric id (e.g. `7`) or the key
-(e.g. `AGT-7`). Prefer the **key** — it's stable and human-readable.
+`:idOrKey` accepts a numeric id or an `AGT-n` key. Prefer the key.
 
 ### `GET /health`
-Liveness + DB check. → `{ "ok": true, ... }`. If `ok` is false or the request fails,
-the system is down — stop and report that you cannot reach it.
 
-### `GET /tickets`  (your polling endpoint)
-Query params:
+`{ "ok": true, ... }` when the database is reachable. If this fails, stop.
+
+### `GET /tickets`
 
 | Param | Meaning |
 | --- | --- |
-| `status` | One of `open`, `in_progress`, `done`, `cancelled`. **Repeatable** — `?status=open&status=in_progress` matches either. |
-| `label` | A single label; matches tickets whose `labels` include it. (One at a time.) |
-| `limit` | Max results. Default 50, **capped at 200**. Values above 200 are clamped to 200. |
-
-Response:
+| `status` | `open`, `in_progress`, `done`, or `cancelled`. Repeatable. |
+| `label` | Tickets whose `labels` include this string. |
+| `type` | One of `task`, `user_story`, `design_task`, `code_task`, `document_task`, `test_task`. |
+| `limit` | Default 50, maximum 200. |
 
 ```json
-{ "tickets": [ { "id": 7, "key": "AGT-7", "title": "...", "status": "open",
-                 "priority": "high", "labels": ["code", "story:login-page"],
-                 "created_at": "...", "updated_at": "..." } ],
-  "total": 3 }
+{ "tickets": [ { "id": 9, "key": "AGT-9", "title": "Code: Login page",
+                 "status": "in_progress", "priority": "medium", "type": "code_task",
+                 "labels": ["login"], "created_at": "...", "updated_at": "..." } ],
+  "total": 1 }
 ```
 
-- Ordered by **priority** (`high` → `medium` → `low`), then **oldest first**.
-- List items are **summaries**: they deliberately **omit** `description` and comments
-  to keep polling cheap. Fetch the detail (below) for those.
-- `total` is the **full** filtered count, not just this page — use it to know how
-  much work remains.
+Ordered by priority (`high`, `medium`, `low`), then oldest. Summaries omit `description`, comments, and relations.
 
-### `POST /tickets`  (create)
+### `POST /tickets`
+
 ```json
 { "title": "required", "description": "", "priority": "medium",
-  "labels": ["code", "story:login-page"], "created_by": "you" }
+  "type": "task", "labels": [], "created_by": "you" }
 ```
-Only `title` is required. → **201** with the full ticket (including generated `key`).
-New tickets start as `open`. Use this to file *new* work if a task reveals follow-ups.
 
-### `GET /tickets/:idOrKey`  (detail)
-→ **200** with the full ticket **plus** `comments`:
+`type` defaults to `task`. → **201** the ticket, status `open`.
+
+`"type": "user_story"` also creates the four stage tasks and the dependency edges, in one transaction. The 201 body is the story plus `created` (the four tasks, design then code then document then test). `type` cannot be changed later.
+
+### `GET /tickets/:idOrKey`
+
+The ticket, plus `relations` and `comments`.
 
 ```json
-{ "id": 7, "key": "AGT-7", "title": "...", "description": "...",
-  "status": "in_progress", "priority": "high", "labels": ["code", "story:login-page"],
-  "created_by": "nick", "updated_by": "agent:coder",
-  "created_at": "...", "updated_at": "...",
-  "comments": [ { "id": 12, "ticket_id": 7, "author": "agent:coder",
-                  "body": "...", "created_at": "..." } ] }
+{ "key": "AGT-9", "type": "code_task", "description": "...", "status": "in_progress",
+  "relations": [ { "type": "depends_on", "seq": 1, "ticket": { "key": "AGT-8", "type": "design_task" } } ],
+  "comments": [ { "id": 6, "author": "agent:coder", "body": "...", "created_at": "..." } ] }
 ```
 
-### `PATCH /tickets/:idOrKey`  (update)
-Send **any non-empty subset** of: `status`, `title`, `description`, `priority`,
-`labels`, `updated_by`. → **200** with the updated ticket (no comments).
+A relation is either `depends_on` (this ticket waits on `ticket`) or `dependent` (that ticket waits on this one). Only `depends_on` is stored.
 
-- An empty body (`{}`) → **400** `"no fields to update"`.
-- Any status may change to any other status — **no transition rules are enforced**.
-- `updated_at` is refreshed server-side on every update.
+### `PATCH /tickets/:idOrKey`
 
-### `GET /tickets/:idOrKey/comments`
-Optional `?since=<ISO timestamp>` → only comments with `created_at > since`.
-→ `{ "comments": [ ... ] }` (oldest first). Use `since` to poll for *new* comments
-incrementally instead of re-reading the whole thread.
+Any non-empty subset of `status`, `title`, `description`, `priority`, `labels`, `updated_by`. Sending `type` → **400** `invalid_type`.
 
-### `POST /tickets/:idOrKey/comments`  (add a comment)
+Two gates:
+
+- Setting `done` requires every `depends_on` target to be `done` or `cancelled`. Otherwise **409** `blocked_by_dependencies`. Moving a ticket *off* `done` is allowed.
+- Setting `in_progress` fails with **409** `story_busy` when a different task on the same user story is already `in_progress`. Patching the same task again is allowed (resume). Tasks that are not part of a story are not gated.
+
+`cancelled` counts as complete for both gates.
+
+### Comments
+
+`GET /tickets/:idOrKey/comments?since=<ISO timestamp>` → `{ "comments": [ ... ] }`, oldest first, only those newer than `since`.
+
+`POST /tickets/:idOrKey/comments` with `{ "body", "author" }` → **201**. Comments are append-only.
+
+### Relations
+
+`GET /tickets/:idOrKey/relations` → the relations array.
+
+`POST /tickets/:idOrKey/relations`
+
 ```json
-{ "body": "required, non-empty", "author": "you" }
+{ "target": "AGT-8", "type": "depends_on", "seq": 1 }
 ```
-→ **201** with the created comment. `author` defaults to `"system"` if omitted —
-**always set it to your name.** Comments are **append-only**: there is no edit or
-delete. To correct something, add another comment.
+
+`target` is an id or a key. `type` is `depends_on` or `dependent` (`dependent` is stored as the other ticket depending on this one). `seq` defaults to one past the current max. → **201** the relation as seen from this ticket. A repeat edge → **409** `duplicate_relation`.
+
+`DELETE /tickets/:idOrKey/relations` with `{ "target", "type" }` → **204**.
 
 ---
 
-## 5. Data model (what the fields mean)
+## 5. Fields
 
-**Ticket:** `id` (number), `key` (`AGT-<id>`), `title`, `description`,
-`status` ∈ {`open`,`in_progress`,`done`,`cancelled`}, `priority` ∈
-{`low`,`medium`,`high`}, `labels` (string[]), `created_by`, `updated_by`,
-`created_at`, `updated_at` (ISO timestamps).
+**Ticket:** `id`, `key` (`AGT-<id>`), `title`, `description`, `status` (`open`, `in_progress`, `done`, `cancelled`), `priority` (`low`, `medium`, `high`), `type` (the six values above), `labels` (string array, free-form tags), `created_by`, `updated_by`, `created_at`, `updated_at`.
 
 **Comment:** `id`, `ticket_id`, `author`, `body`, `created_at`.
 
-Status lifecycle: `open → in_progress → done` (or `cancelled`). You drive the
-transitions; nothing is enforced.
+A `user_story` is a container. It stays `open` until its stages are done; the run that finishes the last stage sets it to `done`.
 
-**Labels carry structure.** In this workflow each ticket has a **stage label**
-(`design`/`code`/`document`/`test`) and a **story label** (`story:<slug>`). There is
-no separate projects/subtasks layer — labels are how stories and stages are grouped.
+Standalone `type: task` tickets have no pipeline. Label filtering (`?status=open&label=...`) still works for those.
 
 ---
 
-## 6. Errors (always this shape)
+## 6. Errors
 
 ```json
-{ "error": { "code": "...", "message": "human-readable detail" } }
+{ "error": { "code": "...", "message": "..." } }
 ```
 
-| HTTP | `code` | Meaning / what you should do |
+| HTTP | `code` | What to do |
 | --- | --- | --- |
-| 400 | `invalid_body` | Bad/missing field or malformed JSON. Read `message`, fix the request, retry once. If it still fails, skip the ticket and note why in a comment. |
-| 400 | `invalid_status` | You sent an unknown status/priority. Use only the values in §5. |
-| 404 | `not_found` | The ticket doesn't exist (bad id/key, or it was removed). Skip it; go back to polling. |
-| 500 | `db_error` | Server-side failure (DB, etc.). **Back off** and retry a few times with a delay. If it persists, stop and report the system is unhealthy — do not spin in a tight loop. |
-
-Treat any non-2xx as a failure of *that request*. Never assume success from silence.
-
----
-
-## 7. Concurrency & safety rules
-
-- **Last-write-wins.** There is no locking or versioning. If you and another writer
-  update the same ticket simultaneously, the later write wins. Claim (`in_progress`)
-  early to reduce collisions; if a claim or update seems to have been clobbered,
-  re-`GET` the ticket before acting on stale data.
-- **One ticket at a time.** Finish (report + close) the current ticket before claiming
-  the next. Don't claim several in parallel — it makes your trail harder to follow and
-  risks interleaved writes.
-- **Respect the sequence.** Only work a stage once its prerequisite is `done`. The
-  Tester may reopen an earlier stage (e.g. set `code` back to `open`) when a test
-  fails — that's the one sanctioned cross-stage write.
-- **Don't trust stale reads.** Before a mutation that depends on current state, you may
-  re-`GET` the ticket. After any mutation, use the response body (it's authoritative)
-  rather than a cached copy.
+| 400 | `invalid_body` | Fix the request. Retry once. |
+| 400 | `invalid_status` | Use a real status. |
+| 400 | `invalid_type` | Use a real type. `type` cannot be patched. |
+| 404 | `not_found` | That ticket or relation is gone. Stop. |
+| 409 | `blocked_by_dependencies` | Previous stage is not done or cancelled. Stop. |
+| 409 | `story_busy` | Another task on this story is in progress. Stop. |
+| 409 | `duplicate_relation` | That edge already exists. |
+| 500 | `db_error` | Back off and retry a few times, then stop. |
 
 ---
 
-## 8. Polling guidance
-
-- Poll `GET /tickets?status=open&label=<your stage>` on a **gentle interval** (e.g.
-  every 5–15 s). Add a small backoff when the queue is empty (e.g. wait longer between
-  empty polls) so you don't hammer the server.
-- While working a ticket, if you expect collaborators to comment on it, poll
-  `GET /tickets/<idOrKey>/comments?since=<last seen created_at>` to catch new input.
-- Stop polling once `total` for your open+stage filter is 0 and you have no
-  in-progress work.
-
----
-
-## 9. Do / Don't
+## 7. Do / Don't
 
 **Do**
-- Check it's your turn (prerequisite stage `done`) before claiming.
-- Claim before working; always leave a final summary comment; sign everything with your name.
-- Keep work scoped to tickets carrying your stage label (unless told otherwise).
-- Put real, specific detail in comments — the next role and the human verify by reading them.
+
+- Work only the task you were given. Read the story description before you edit a project.
+- Claim or resume before working. Leave a final comment. Sign it with your role name.
+- On a failed test, reopen the stage at fault and set your own test ticket back to `open`.
 
 **Don't**
-- Don't work a stage before its prerequisite is `done`, and don't skip ahead to a later stage.
-- Don't edit or delete comments (impossible anyway) — add a new one to correct.
-- Don't assume transition rules; but do follow the sensible `open → in_progress → done` path.
-- Don't tight-loop on errors or an empty queue — back off.
-- Don't touch tickets outside your stage label, and don't cancel or reassign someone
-  else's in-progress work. (Exception: the Tester reopens an earlier stage on failure.)
+
+- Don't walk the rest of the pipeline in this run. Context is about 60k; the next firing takes the next stage.
+- Don't edit or delete comments. Add another comment.
+- Don't retry a 409 in a loop.
+- Don't cancel someone else's in-progress task. The tester's reopen is the exception.
