@@ -1,6 +1,6 @@
 # Handover — Ticket System
 
-For the next development context. Written 2026-12-02, right after **Phase 3 (Polish & docs) was completed and committed** (`Phase 3`). **Updated 2026-12-03 with the Phase 5 design** (ticket types & relations — the story pipeline; see below). Since then, commit `d8e914d Agent roles` added the agent-facing docs in `Example usage/` (label-based workflow — Phase 5 supersedes parts of it). **Corrected 2026-12-05:** the agent loop is one task per timed run; the server picks the next story, and the task type picks the role (see §3 and §5). **Implemented and committed 2026-12-05:** `c30fd12 Phase 5 design`, then `7a5e6d2 Phase 5 implementation`.
+For the next development context. Written 2026-12-02, right after **Phase 3 (Polish & docs) was completed and committed** (`Phase 3`). **Updated 2026-12-03 with the Phase 5 design** (ticket types & relations — the story pipeline; see below). Since then, commit `d8e914d Agent roles` added the agent-facing docs in `Example usage/` (label-based workflow — Phase 5 supersedes parts of it). **Corrected 2026-12-05:** the agent loop is one task per timed run; the server picks the next story, and the task type picks the role (see §3 and §5). **Implemented and committed 2026-12-05:** `c30fd12 Phase 5 design`, then `7a5e6d2 Phase 5 implementation`. **Designed 2026-12-05, not implemented:** Phase 6 groups user stories under a feature and lets one story depend on another. The spec is [docs/design.md](docs/design.md). The checklist is [docs/plan.md](docs/plan.md).
 
 ## Where we are
 
@@ -10,10 +10,11 @@ For the next development context. Written 2026-12-02, right after **Phase 3 (Pol
 | 1 | REST API (tickets, comments, keys, error shape) | ✅ done | `c520e43 Phase 1` |
 | 2 | Human UI (list + detail, polling) | ✅ done | `4eb1b1f Phase 2` |
 | **3** | **Polish & docs (seed, README quickstart, edge cases)** | ✅ done | `Phase 3` |
-| **4** | Agent ergonomics (optional, after v1 in use) | ⬜ not started — deferred behind Phase 5 | — |
+| **4** | Agent ergonomics (optional, after v1 in use) | ⬜ not started — deferred behind Phase 6 | — |
 | **5** | **Ticket types & relations (story pipeline)** | ✅ done | `7a5e6d2 Phase 5 implementation` |
+| **6** | **Features group user stories** | 📝 designed, not implemented | — |
 
-[docs/plan.md](docs/plan.md) is the phase checklist. Spec of record: [docs/design.md](docs/design.md) (Phase 5 ported 2026-12-05). The design below is the brief that was implemented.
+[docs/plan.md](docs/plan.md) is the phase checklist. Spec of record: [docs/design.md](docs/design.md) (Phase 6 specified 2026-12-05; the running code is still Phase 5). The Phase 5 section below is the brief that was implemented. The Phase 6 section is the brief to build next.
 
 **Phase 3 delivered:**
 - `scripts/seed.ts` + `npm run seed`: **wipe-and-reseed** (documented choice) — deletes all tickets/comments, inserts a fixed demo set with stable keys `AGT-1…6` (2 open, 1 in_progress, 2 done, 1 cancelled; 4 comments), resets both sequences. Idempotent: run twice → same demo.
@@ -237,6 +238,67 @@ None. The two questions left open on 2026-12-03 (cascade-cancel, extra stage but
 - `scripts/run-next.ts` prints the story, the task, the type, and the role file for the seed's in-progress code task, and prints `story: null` when nothing is open.
 - The agent docs (`Example usage/README.md`, `AGENTS.md`, and `roles/`) describe the one-task loop and match the API.
 
+## Phase 6 — Design: features group user stories
+
+**Status:** designed 2026-12-05, **not implemented**. DDL, API shapes, selection, and UI are the contract in [docs/design.md](docs/design.md). This section is the brief. Do not flip the phase table to done until the work is committed. Phase 4 stays deferred.
+
+### The idea in one paragraph
+
+A user story is already one small pipeline (design → code → document → test). A larger change is a **feature**: a ticket of type `feature` that groups several stories. Creating a feature creates no stories. Each story is added on purpose and still creates its four stages. The feature `depends_on` each member story; that sequence is display order, not a wait. A story waits on another story with a second `depends_on` edge at seq ≥ 5. The user-table story depends on the administration-page story, so the timer finishes the page before it starts the table. Stories with no feature keep working.
+
+```
+feature AGT-7   Add administration section
+  story AGT-8   Add administration page          membership seq 1
+    design → code → document → test
+  story AGT-13  Add user table …                 membership seq 2, depends on AGT-8 at seq 5
+    design → code → document → test
+story AGT-18    Login page                       ungrouped, higher priority, must not jump the started feature
+```
+
+### What changes
+
+- **Type.** `feature` joins the CHECK, named `tickets_type_check`. Existing databases drop the old type check (any `tickets` check whose definition mentions `user_story`) and add the named one. `assertDatabaseReady` fails closed until that check mentions `feature`. No new table or column.
+- **Derived keys** on every summary: `feature_key`, `feature_seq`, `story_key`. `toSummary` must copy them. Create and PATCH re-read through the shared SELECT after the edges exist. `RETURNING *` does not carry them.
+- **`/next` on a story** sees only stage targets at seq 1–4. The predecessor goes in `blocked_by`. The done-gate still sees every outgoing `depends_on`. A feature cannot be marked done while a member is open. A human may mark an empty feature done; the script will not (`all_complete` is false with zero members).
+- **Selection.** Rank 0: a started feature with an eligible story, or a started ungrouped story. Rank 1: a feature whose members are all done or cancelled (the script marks it done and stops). Rank 2: unstarted work. Within a rank: priority, then oldest. Inside a feature: started story, then story priority, then membership seq, then age. A story whose predecessor is not done or cancelled is not eligible, even if one of its stages is `in_progress`.
+- **`story_busy`** stays one in-progress stage per story. The sibling scan counts only stage targets at seq 1–4, and only when the row being claimed is a stage. It does not widen to the feature.
+- **Story dependencies** stay inside one feature, or both stories are ungrouped. Cross-feature is 400 `invalid_relation`. Cycles are 409 `dependency_cycle`. Move and detach are refused while a story-to-story edge touches the story. Lock ticket ids in ascending order.
+- **`npm run next`** adds `feature` and `feature_title`. It can print `blocked`, `feature_closed`, and the existing shapes. An ungrouped story close does not call feature `/next`. The script still does not launch an agent. The agent still closes the story. The script closes the feature.
+- **UI.** No new hash route. The list groups features, their stories, Ungrouped, and Tasks. Feature detail has a Stories card and an add-story form. Story detail can add or remove a predecessor and shows the feature link. Status stays on the existing dropdown.
+
+### Seed when this phase lands
+
+Wipe-and-reseed AGT-1…22. AGT-1…6 stay generic tasks. AGT-7 is the administration feature. AGT-8…12 are the page story with design done and code in progress (the resume target, AGT-10). AGT-13…17 are the user-table story, depending on AGT-8 at seq 5. AGT-18…22 are an ungrouped high-priority Login page, all stages open, so the selector must prefer the started feature. Comments on AGT-9 and AGT-10 describe `/admin`, not a login form. Label `admin` is on the feature as well as its stories and stages. 22 tickets, 6 comments, 24 relations. Next ticket AGT-23.
+
+**Current database, until that seed is run:** still the Phase 5 set — 11 tickets AGT-1…11, 6 comments, 7 relations. Next ticket AGT-12.
+
+### Implementation checklist
+
+Mirrors [docs/plan.md](docs/plan.md). Spec detail is [docs/design.md](docs/design.md).
+
+- [x] docs/design.md, docs/plan.md, handover.md specify Phase 6
+- [ ] schema.sql type check + startup gate
+- [ ] src/types.ts
+- [ ] src/db.ts and src/server.ts (API, gates, selection). Do not point the timer at it until run-next lands
+- [ ] scripts/run-next.ts
+- [ ] public/index.html and style.css
+- [ ] scripts/seed.ts AGT-1…22
+- [ ] README.md and Example usage (not the role files)
+
+### Done when (Phase 6)
+
+- `npm run db:schema` on the current database allows `feature` and succeeds a second time. Existing rows stay.
+- Create a feature → 201, no `created`. Create a story in it with `depends_on` another story → membership edge and a predecessor at seq ≥ 5. The reverse edge → 409 `dependency_cycle`. A predecessor in another feature → 400 `invalid_relation`.
+- `GET /api/tickets/{waiting story}/next` returns that story's design stage, not the predecessor. `blocked_by` names the predecessor. PATCH of the waiting story or of the feature to `done` while the predecessor or a member is open → 409 `blocked_by_dependencies`.
+- On the new seed, `GET /api/stories/next` returns AGT-8 and feature AGT-7. `npm run next` prints the coder resume for AGT-10. It does not start AGT-13 or AGT-18.
+- Closing the last story of a feature also closes the feature. Closing an ungrouped story prints `closed` with `feature: null` and does not request `/tickets/null/next`.
+- The list shows the administration feature and its two stories, Login page under Ungrouped, and AGT-1…6 under Tasks. Stage rows stay off the list.
+- Two concurrent attaches of one ungrouped story into two features → one 201 and one 409, not 500. A stage of AGT-8 concurrent with a stage of AGT-13 is 200. Two stages of AGT-8 are `story_busy`.
+
+### Open questions
+
+None. The model, seq reservation, cross-feature rule, selection rank, empty-feature close, and the `/next` filter are specified in docs/design.md.
+
 ## Quickstart (verified state)
 
 - **Node v26** runs `.ts` directly via native type stripping — there is **no build step**, ever.
@@ -247,7 +309,7 @@ None. The two questions left open on 2026-12-03 (cascade-cancel, extra stage but
   node --env-file=.env -e "import('pg').then(async ({default: pg}) => { const p = new pg.Pool({connectionString: process.env.DATABASE_URL}); console.log((await p.query('SELECT 1')).rows); await p.end(); })"
   ```
 - **Current DB state:** the Phase 5 seed — 11 tickets `AGT-1…11` (AGT-1…6 generic tasks, AGT-7 user story with design done and code in progress) + 6 comments + 7 relations. Sequences sit at 11 / 6, so the next created ticket is `AGT-12`.
-- **Git:** branch `main`, do **not** push. Commit style is short: `phase 0` / `Phase 1` / `Phase 2` / `Phase 3` / `Phase 5 design` / `Phase 5 implementation`. Last commit is `7a5e6d2`. This file's "committed" note is a local edit on top of that.
+- **Git:** branch `main`, do **not** push. Commit style is short: `phase 0` / `Phase 1` / `Phase 2` / `Phase 3` / `Phase 5 design` / `Phase 5 implementation`. Last commit is `7a5e6d2`. Phase 6 is specified in `docs/design.md`, `docs/plan.md`, and this file, and those edits are not committed.
 
 ## Repo map
 
@@ -261,7 +323,7 @@ None. The two questions left open on 2026-12-03 (cascade-cancel, extra stage but
 | `schema.sql` + `scripts/apply-schema.ts` | Schema; `npm run db:schema` applies it (idempotent-ish, no psql needed). |
 | `scripts/seed.ts` | Wipe-and-reseed demo data (AGT-1…11, 6 comments, 7 relations, stable keys, sequences reset). |
 | `scripts/run-next.ts` | `npm run next`. Prints the next story/task/role as JSON. Closes a story that has no tasks left. Does not launch an agent. |
-| `docs/design.md` | Spec: data model, API contract, UI spec, key decisions. |
+| `docs/design.md` | Spec of record. Phase 6 (features) is specified and not implemented. The running API is still Phase 5 until that checklist lands. |
 | `docs/plan.md` | Phased checklist — the roadmap. |
 | `Example usage/` | Agent-facing docs: `AGENTS.md`, `README.md`, `roles/{designer,coder,documenter,tester}.md`. Rewritten for the timed loop: next story, next task, role taken from the task type, one task per run. |
 | `.env` / `.env.example` | `DATABASE_URL`, `PORT=4000`. Loaded via built-in `node --env-file=.env` (no dotenv). |
@@ -289,6 +351,8 @@ Hard constraints from the docs: **no JS build step, vanilla JS UI, minimal deps*
 
 ## Next up
 
-Phase 5 is committed (`7a5e6d2 Phase 5 implementation`, design in `c30fd12`). Phase 4 stays optional. If `agent-client.ts` is ever built, build it against `GET /api/stories/next`, `GET /api/tickets/:idOrKey/next`, and task `type`, not the old label polling.
+Phase 6 is specified and not implemented. Build it from [docs/design.md](docs/design.md) and the checklist in [docs/plan.md](docs/plan.md): schema and types, then the API, then `scripts/run-next.ts` and the UI (those two can land in parallel after the API), then the AGT-1…22 seed, then README and Example usage. Leave the timer on the current script until `run-next.ts` understands `close_feature`. Phase 4 stays optional. If `agent-client.ts` is ever built, build it against `GET /api/stories/next` and `GET /api/tickets/:idOrKey/next` using the Phase 6 JSON (`feature`, `close_feature`, `blocked_by`), not the old label polling.
+
+Phase 5 remains the running system (`7a5e6d2 Phase 5 implementation`, design in `c30fd12`).
 
 **Verified 2026-12-05:** `npm run db:schema` on the existing 6-ticket database added `type` (all `task`) and `ticket_relations` without dropping rows. After seed: `GET /api/stories/next` returns AGT-7; `/next` returns AGT-9 in both `in_progress` and `next`; resume PATCH succeeds; a second task on that story gets `409 story_busy`; code cannot be marked `done` before design; two concurrent claims produce one 200 and one 409; a started story beats a higher-priority unstarted story; four sequential stage closes let the story be marked `done`. `npm run next` prints the coder role for the seed, `{ "story": null }` when nothing is open, and `{ "closed": true }` when the stages are already done. Headless Chrome created a user story, showed “0 of 4 stages complete”, showed the blocked-done toast, and opened the design stage.
