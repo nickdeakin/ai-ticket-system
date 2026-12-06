@@ -31,7 +31,21 @@
           </select>
         </label>
         <button id="new-product-btn" class="btn" type="button">New product</button>
+        <button id="edit-product-btn" class="btn hidden" type="button">Edit product</button>
       </div>
+      <form id="edit-product-form" class="card form hidden" autocomplete="off">
+        <h2>Edit product</h2>
+        <label>Name *
+          <input id="ep-name" required maxlength="80" />
+        </label>
+        <label>Description
+          <textarea id="ep-desc" rows="12" placeholder="The product manager reads this. Include a line that starts with Project:"></textarea>
+        </label>
+        <div class="form-actions">
+          <button type="submit" class="btn primary">Save product</button>
+          <button type="button" class="btn" id="cancel-edit-product">Cancel</button>
+        </div>
+      </form>
       <form id="new-product-form" class="card form hidden" autocomplete="off">
         <h2>New product</h2>
         <label>Name *
@@ -506,7 +520,15 @@
       return node;
     }
 
+    function syncProductEdit() {
+      const selected = state.productId !== 'all';
+      $('#edit-product-btn').classList.toggle('hidden', !selected);
+      const form = $('#edit-product-form');
+      if (!selected || form.dataset.productId !== String(state.productId)) form.classList.add('hidden');
+    }
+
     function renderList() {
+      syncProductEdit();
       // Tab counts still include every ticket, including stages that are not rows.
       const counts = { all: state.total, active: 0, open: 0, in_progress: 0, done: 0, cancelled: 0 };
       for (const t of state.tickets) {
@@ -1183,8 +1205,40 @@
       renderList();
     });
     $('#new-product-btn').addEventListener('click', () => {
+      $('#edit-product-form').classList.add('hidden');
       $('#new-product-form').classList.remove('hidden');
       $('#p-name').focus();
+    });
+    $('#edit-product-btn').addEventListener('click', () => {
+      const product = state.products.find((p) => String(p.id) === String(state.productId));
+      if (!product) { toast('Choose a product'); return; }
+      $('#new-product-form').classList.add('hidden');
+      $('#ep-name').value = product.name;
+      $('#ep-desc').value = product.description || '';
+      const form = $('#edit-product-form');
+      form.dataset.productId = String(product.id);
+      form.classList.remove('hidden');
+      $('#ep-desc').focus();
+    });
+    $('#cancel-edit-product').addEventListener('click', () => {
+      $('#edit-product-form').classList.add('hidden');
+    });
+    $('#edit-product-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const id = $('#edit-product-form').dataset.productId;
+      const name = $('#ep-name').value.trim();
+      if (!name) { toast('Name is required'); return; }
+      try {
+        const updated = await api(`/products/${enc(id)}`, {
+          method: 'PATCH',
+          body: { name, description: $('#ep-desc').value.trim() },
+        });
+        $('#edit-product-form').classList.add('hidden');
+        toast(`Updated ${updated.name}`);
+        await refreshList();
+      } catch (err) {
+        toast(err.message);
+      }
     });
     $('#cancel-new-product').addEventListener('click', () => {
       $('#new-product-form').classList.add('hidden');

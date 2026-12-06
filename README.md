@@ -34,7 +34,7 @@ open ──▶ in_progress ──▶ done
   └────────────┴──▶ cancelled
 ```
 
-- **Story runs** call `GET /api/stories/next`, then `GET /api/tickets/<story>/next`, claim that one task, comment, and set `done`. The task `type` is the role. A pinned feature or story jumps the queue. When every member story of a feature is done or cancelled, the agent `PATCH`es the feature to `done`. After the server is started, a run uses the API only. See [Example usage/README.md](Example%20usage/README.md).
+- **Story runs** call `GET /api/stories/next`, then `GET /api/tickets/<story>/next`, claim that one task, comment, and set `done`. The task `type` is the role. A pinned feature or story jumps the queue. When every member story of a feature is done or cancelled, the agent `PATCH`es the feature to `done`. After the server is started, a run uses the API only. The build steps are in [Example usage/AGENTS.md](Example%20usage/AGENTS.md). [Example usage/README.md](Example%20usage/README.md) is the placeholder copied into a fresh project.
 - **Standalone tasks** (`type: task`) can still be polled with `GET /api/tickets?status=open&label=…`.
 - **Humans** create tickets in the UI and watch status/comments update live (5 s polling).
 - A ticket can be set `done` only when everything it depends on is `done` or `cancelled`. Only one task per user story can be `in_progress`. Tickets with no relations keep the old last-write-wins behavior.
