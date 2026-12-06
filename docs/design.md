@@ -333,7 +333,7 @@ Canonicalize `dependent` first, then apply the rules to `(from, to)` inside the 
 - Explicit seq 1–4 → 400 `invalid_relation` (`seq 1–4 are reserved for stage tasks`). Omitted seq → `max(COALESCE(MAX(seq), 0), 4) + 1`. Explicit seq ≥ 5 is stored when free.
 - Cycle → 409 `dependency_cycle` (`AGT-13 cannot depend on AGT-8 — that would create a cycle`).
 
-**Stage seq.** Omitted seq on a story→stage edge takes the smallest free integer in 1..4. If none is free → 400 `invalid_relation` (`seq 1–4 are all in use`). Explicit seq outside 1–4 → 400 `invalid_relation` (`stage tasks use seq 1–4`). Do not use the predecessor formula for a stage edge. `/next` ignores a stage outside 1–4, and the done-gate does not, so a seq ≥ 5 stage would make the script close a story the gate then rejects.
+**Stage seq.** Omitted seq on a story→stage edge takes the smallest free integer in 1..4. If none is free → 400 `invalid_relation` (`seq 1–4 are all in use`). Explicit seq outside 1–4 → 400 `invalid_relation` (`stage tasks use seq 1–4`). Do not use the predecessor formula for a stage edge. `/next` ignores a stage outside 1–4, and the done-gate does not, so a seq ≥ 5 stage would make the agent close a story the gate then rejects.
 
 **Lock order.** Every transaction that locks more than one ticket for membership or a story edge locks the distinct ids in ascending order, then re-checks. That covers attach, move, detach, `createUserStory`, and `createRelation`. Two attaches of one ungrouped story into two features: one 201, and the loser returns 409 `invalid_relation` (`already belongs to`), not 500. An attach of story 8 to feature 30 and a create that names feature 30 and predecessor 8 lock in the same order and write different edges. They do not 409 each other. If story 8 is already in feature 30, the create commits. If story 8 is still ungrouped, the create returns 400 `invalid_relation`.
 
@@ -398,24 +398,24 @@ Codes: `not_found`, `invalid_status`, `invalid_type`, `invalid_body`, `invalid_r
 
 ### Agent workflow
 
-`npm run next` (`scripts/run-next.ts`) still does not launch an agent. Exit 0 for idle, closed, feature-closed, blocked, busy, and ready. Exit 1 on an unexpected HTTP error, stderr prefixed `[next]`, stdout empty. Every printed object includes `feature` (key or null) and `feature_title` (string or null). Existing fields keep their meanings: `story`, `task`, `type`, `role_file`, `agent`, `resume`, `closed`, `busy`, `in_progress`. `story` in the script is a key. `story` in the API is a summary.
+A firing starts the agent. The agent is not handed a ticket key. It uses the API. `npm run dev` is the only npm command a firing depends on, and it has already started the server. `scripts/run-next.ts` is an optional printer of the same decisions. A firing does not run it.
 
 1. `GET /api/stories/next`.
-2. `close_feature` → `PATCH` the feature to `done` as `updated_by: system`. Print `{ "story": null, "feature", "feature_title", "feature_closed": true }`. Stop. Do not start another unit in this firing.
-3. `story` null → `{ "story": null, "feature": null, "feature_title": null }`.
+2. `close_feature` → `PATCH` the feature to `done` as `updated_by: system`. Stop. Do not start another unit in this firing.
+3. `story` null → stop.
 4. `GET /api/tickets/<story>/next`.
-5. `blocked_by` non-empty, or the close PATCH returns 409 `blocked_by_dependencies` → `{ "feature", "feature_title", "story", "blocked": true, "waiting_on" }` and exit 0. `waiting_on` is the key inside `waiting on AGT-n`. Do not retry.
-6. `all_complete` and `next` null → `PATCH` the story to `done`. If `feature` is null, print `{ "feature": null, "feature_title": null, "story", "closed": true }` and do not call feature `/next`. If `feature.key` is set, `GET` that feature's `/next` and, when `all_complete`, `PATCH` the feature to `done` and add `"feature_closed": true`. `closed` still means the story was marked done.
-7. `in_progress` contains a key other than `next` → `{ "busy": true, "in_progress": [keys] }`.
-8. Otherwise print the stage: `task`, `type`, `role_file`, `agent`, `resume` (`next.status === "in_progress"`). A `next.type` outside the four stage types is stderr and exit 1.
+5. `blocked_by` non-empty, or the close PATCH returns 409 `blocked_by_dependencies` → stop. Do not retry.
+6. `all_complete` and `next` null → `PATCH` the story to `done` as `system`. If `feature` is null, do not call feature `/next`. If `feature.key` is set, `GET` that feature's `/next` and, when `all_complete`, `PATCH` the feature to `done` as `system`. Stop.
+7. `in_progress` contains a key other than `next` → stop.
+8. Otherwise `next` is the stage. `next.type` selects the role file. `resume` is `next.status === "in_progress"`. A `next.type` outside the four stage types is not a task. Stop.
 
-The role map is unchanged: `design_task` → `Example usage/roles/designer.md` / `agent:designer`, and the same for coder, documenter, and tester. The agent does that one stage and exits. The run that finishes the last stage marks the story `done`. The script marks the feature `done`. The agent does not. A crash between the story PATCH and the feature PATCH is repaired by the next firing's `close_feature` branch.
+The role map is unchanged: `design_task` → `Example usage/roles/designer.md` / `agent:designer`, and the same for coder, documenter, and tester. The agent does that one stage and exits. The run that finishes the last stage marks the story `done` with its role name, then marks the feature `done` when that feature's `/next` reports `all_complete`. A crash between the story PATCH and the feature PATCH is repaired by the next firing's `close_feature` branch.
 
-On the Phase 6 seed, `npm run next` resumes AGT-10 (code, in progress) on story AGT-8 inside feature AGT-7. It does not pick the higher-priority ungrouped Login page story, and it does not pick the user-table story while the page story is open.
+On the Phase 6 seed, the agent resumes AGT-10 (code, in progress) on story AGT-8 inside feature AGT-7. It does not pick the higher-priority ungrouped Login page story, and it does not pick the user-table story while the page story is open.
 
 **Generic tasks** (`type: task`) still use label polling. They have no story gate unless someone adds relations.
 
-**Tester failure.** Reopen the at-fault stage (usually code) to `open` and set the test ticket back to `open`. The next firing receives the reopened stage. If `blocked_by` is non-empty, or the story PATCH returns `blocked_by_dependencies`, do not reopen stages and do not close the feature. The script closes the story once the predecessor is done or cancelled. Role files stay as they are. `Example usage/AGENTS.md` gains this sentence, plus `invalid_relation` and `dependency_cycle` (fix the request; do not retry in a loop).
+**Tester failure.** Reopen the at-fault stage (usually code) to `open` and set the test ticket back to `open`. The next firing receives the reopened stage. If `blocked_by` is non-empty, or the story PATCH returns `blocked_by_dependencies`, do not reopen stages and do not close the feature. A later firing marks the story done once the predecessor is done or cancelled. `Example usage/AGENTS.md` carries this rule, plus `invalid_relation` and `dependency_cycle` (fix the request; do not retry in a loop).
 
 ## UI (single page, no framework)
 
@@ -435,7 +435,7 @@ A story row is visible on a status tab when the story matches or any of its stag
 
 If the feature fell outside the 200, render a feature row whose title is the key. If a stage's story fell outside the 200, render one synthetic story row (title is the key, hash `#/ticket/{story_key}`) in Ungrouped and attach the stages that did arrive. Chips are incomplete when `total > tickets.length`. `#list-truncated` stays.
 
-List order is the board: features by priority then `created_at`, stories by `feature_seq`, ungrouped stories and tasks by priority then `created_at`. The queue order is `npm run next`.
+List order is the board: features by priority then `created_at`, stories by `feature_seq`, ungrouped stories and tasks by priority then `created_at`. The queue order is `GET /api/stories/next`.
 
 Rebuild `#ticket-rows` only when a signature of the grouped model changes (feature and child keys, titles, status, priority, seq, chip texts, `updated_at`). Otherwise refresh relative times in place.
 
@@ -477,9 +477,9 @@ Relations stay, including the membership rows. Do not draw the stage pipeline un
 | `feature` is a seventh ticket type | Same container pattern as a user story. One CHECK change. Keys, comments, status, and immutable type already apply. |
 | Membership is feature `depends_on` story | The done-gate already means every outgoing `depends_on` is done or cancelled. A column would fork that rule. Ungrouped means no such edge. |
 | Story predecessors use seq ≥ 5 | Seq 1–4 are the stages. A second stored relation type was rejected in Phase 5. |
-| Story `/next` sees only stages at seq 1–4 | Otherwise the predecessor is returned as the next task and the script treats it as a role. |
+| Story `/next` sees only stages at seq 1–4 | Otherwise the predecessor is returned as the next task and the agent treats it as a role. |
 | The done-gate sees every outgoing `depends_on` | A story waits on its predecessor. A feature waits on its members. One query. An open stage is named before an open predecessor. |
-| Feature `all_complete` is false with zero members | A human PATCH of an empty feature to `done` is 200. The script does not close it. |
+| Feature `all_complete` is false with zero members | A human PATCH of an empty feature to `done` is 200. The agent does not close it. |
 | Same feature, or both ungrouped | A cross-feature edge hides the predecessor from the group the operator is looking at. |
 | No implicit predecessor from membership seq | Seq is display order. Parallel stories are allowed. The user-table story waits on the page story because that edge was written. |
 | Creating a feature creates no stories | The operator adds small stories on purpose. Each story still creates its four stages. |
@@ -487,8 +487,8 @@ Relations stay, including the membership rows. Do not draw the stage pipeline un
 | A product is its own record, and only a feature has one | An app or a game is not a ticket. Stories and tasks follow the feature for display. Ungrouped stories and loose tasks show only on All products. |
 | One queue pin | A human names one feature or one user story. A done, cancelled, or blocked pin stays stored and is skipped. The product dropdown does not change `stories/next`. |
 | A blocked successor is never selected | Including when it already has an in-progress stage. `story_busy` stays one in-progress stage per story, counting only stage targets at seq 1–4. |
-| The script closes the feature | The tester closes the story. It cannot know whether other stories remain. |
-| Script JSON only adds fields | `feature_closed` is separate from `closed`, so "a story was closed" stays unambiguous. |
+| The agent closes the feature through the API | `PATCH` when `stories/next` returns `close_feature`, or when the feature's `/next` is `all_complete` after the story is done. The tester closes the story. A crash before the feature PATCH is repaired by the next firing's `close_feature` branch. |
+| The optional script only adds fields | `npm run next` is not part of a firing. Its `feature_closed` stays separate from `closed`, so "a story was closed" stays unambiguous. |
 | List groups from one `GET /api/tickets?limit=200` | Tens of features fit the existing limit. Feature detail uses the `stories` aggregate so the 5s poll is one GET. |
 | Feature detail is `#/ticket/:idOrKey` | A feature is a ticket. |
 | Done containers stay done until a human reopens them | Same rule as a story whose stage was reopened, one level up. |
@@ -513,7 +513,7 @@ A product is an app or a game. It is a row in `products` (`id`, `name`, `descrip
 
 Skip reasons, first match: `{key} is {status}` when the pin is done or cancelled; `{key} cannot be next — waiting on {depKey} ({status})` for the open predecessor with the smallest seq; `{featureKey} is {status}` when the story's feature is done or cancelled; `{key} has no story to run` when a pinned feature has no eligible member and is not ready to close. `reason` is null when `eligible` is true. No pin is `{ ticket: null, eligible: true, reason: null }`.
 
-An eligible pin is what `GET /api/stories/next` returns, with `pinned: true`. A pinned feature still uses the inside-feature order (started story, then priority, then membership seq, then age). A pinned feature whose members are all done or cancelled returns `close_feature: true`. A pinned story returns that story, and its feature when it has one. An ineligible pin is left in place and the Phase 6 rank runs, without `pinned`. `npm run next` copies `pinned: true` onto the printed object. It still does not launch an agent.
+An eligible pin is what `GET /api/stories/next` returns, with `pinned: true`. A pinned feature still uses the inside-feature order (started story, then priority, then membership seq, then age). A pinned feature whose members are all done or cancelled returns `close_feature: true`. A pinned story returns that story, and its feature when it has one. An ineligible pin is left in place and the Phase 6 rank runs, without `pinned`. The agent reads `pinned` from that response. It does not call `PUT /api/queue`.
 
 The list keeps one `GET /api/tickets?limit=200` and filters in the browser. Defaults, restored on reload: All products, type All, status Active (open or in progress). The product dropdown lists products. The type dropdown is All, Feature, User story, or Tasks. A chosen product shows that product's features and their stories. Ungrouped stories and loose tasks stay on All products. Type Feature hides child rows but keeps a feature visible when a child matches the status filter. Type User story shows story rows under a feature header. Type Tasks shows `type: task` only. Tasks under a chosen product show `Tasks are not grouped by product.`
 

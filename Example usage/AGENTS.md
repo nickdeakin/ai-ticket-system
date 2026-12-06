@@ -1,6 +1,6 @@
 # Ticket System — Agent Reference
 
-You are an **agent** started by a timer for **one task**. The server chooses the user story and the task. The task's `type` is your role. Do that task, then exit. A later run continues the pipeline. Do not start the next stage in this run.
+You are an **agent** started by a timer for **one task**. You are not handed a ticket key. The server chooses the user story and the task. You ask for them with the API calls in section 2. The task's `type` is your role. Do that task, then exit. A later run continues the pipeline. Do not start the next stage in this run.
 
 Your role file in [`roles/`](roles/) says what the stage produces. This document says how the system works.
 
@@ -21,41 +21,65 @@ The stages of a user story always run **design → code → document → test**.
 - **Auth:** none. The server binds to localhost. Do not send credentials.
 - **Body format:** JSON, `content-type: application/json`.
 
-Sign every status change with `updated_by` and every comment with `author`, using the name in the table above.
+Sign every status change with `updated_by` and every comment with `author`, using the name in the table above. A close in section 2 steps 1 and 2 happens before a role is chosen, so those use `updated_by` `system`.
 
 ---
 
 ## 2. One run
 
-You are handed a **task key** (and the story key). You do not poll for other work.
+The timer starts you with these instructions and no ticket key. You use the API. A run does not call `npm`. You do one task, then exit.
 
 ```
-1. CLAIM or RESUME
-   PATCH /tickets/<task>  { "status": "in_progress", "updated_by": "<you>" }
-   Send this even when the task is already in_progress (that is a resume).
+1. GET /stories/next
+   story and feature are both null → exit.
+   close_feature is true →
+     PATCH /tickets/<feature.key>  { "status": "done", "updated_by": "system" }
+     then exit. Do not start a task in this run.
+     409 blocked_by_dependencies → stop. Do not retry.
+
+2. GET /tickets/<story.key>/next
+   blocked_by is non-empty → exit. Leave every stage as it is.
+   all_complete is true and next is null →
+     PATCH /tickets/<story.key>  { "status": "done", "updated_by": "system" }
+     409 blocked_by_dependencies → exit.
+     If feature.key is set, GET /tickets/<feature.key>/next.
+     When that all_complete is true,
+       PATCH /tickets/<feature.key>  { "status": "done", "updated_by": "system" }
+     Exit either way. An ungrouped story has no feature. Do not call feature /next.
+   in_progress contains a key other than next.key → exit.
+   next.type chooses the role file and the name you sign. Read that role file.
+   next.status "in_progress" means this is a resume.
+
+3. CLAIM or RESUME
+   PATCH /tickets/<next.key>  { "status": "in_progress", "updated_by": "<you>" }
+   Send this even when the task is already in_progress.
    409 story_busy → another task on this story is in progress. Stop.
 
-2. READ
-   GET /tickets/<task>     → description, comments, relations
-   GET /tickets/<story>    → the story description: project path and what done looks like
+4. READ
+   GET /tickets/<next.key>   → description, comments, relations
+   GET /tickets/<story.key>  → the story description: project path and what done looks like
    If your relations include a depends_on ticket, read that ticket's comments.
    That comment is the previous stage's deliverable.
 
-3. WORK
+5. WORK
    Do only this stage. Post notes if useful:
-   POST /tickets/<task>/comments  { "body": "...", "author": "<you>" }
+   POST /tickets/<next.key>/comments  { "body": "...", "author": "<you>" }
 
-4. CLOSE
-   POST /tickets/<task>/comments  { "body": "<what you did>", "author": "<you>" }
-   PATCH /tickets/<task>  { "status": "done", "updated_by": "<you>" }
+6. CLOSE
+   POST /tickets/<next.key>/comments  { "body": "<what you did>", "author": "<you>" }
+   PATCH /tickets/<next.key>  { "status": "done", "updated_by": "<you>" }
    409 blocked_by_dependencies → the previous stage is not done. Re-GET and stop.
    Do not retry the same PATCH in a loop.
 
-5. If this was the last stage (test, and the story's other stages are done):
-   PATCH /tickets/<story>  { "status": "done", "updated_by": "<you>" }
-   Do not mark the feature done. The timer script does that.
+7. If this was the last stage (test, and the story's other stages are done):
+   PATCH /tickets/<story.key>  { "status": "done", "updated_by": "<you>" }
+   409 blocked_by_dependencies → stop. Do not close the feature.
+   If feature.key was set, GET /tickets/<feature.key>/next.
+   When that all_complete is true,
+     PATCH /tickets/<feature.key>  { "status": "done", "updated_by": "<you>" }
+   Zero members never reports all_complete. Leave an empty feature open.
 
-6. Exit.
+8. Exit.
 ```
 
 **Where the work happens** is the story description. Stage text only points at the story. There is no repo field.
@@ -66,17 +90,17 @@ You are handed a **task key** (and the story key). You do not poll for other wor
 
 Post the failures on the test ticket. `PATCH` the stage at fault (usually the code task) back to `open`. `PATCH` your own test ticket back to `open` as well, so the story is not left `in_progress`. Stop. The next run is handed the reopened stage. The story is finished only after a later test run records a clean pass and marks the story `done`.
 
-`all_complete` on a story counts stage tasks only. If `blocked_by` is non-empty, or the story PATCH returns `blocked_by_dependencies`, do not reopen stages and do not close the feature. The script closes the story once the predecessor is done or cancelled.
+`all_complete` on a story counts stage tasks only. If `blocked_by` is non-empty, or the story PATCH returns `blocked_by_dependencies`, do not reopen stages and do not close the feature. A later run marks the story done once the predecessor is done or cancelled, using step 2.
 
 ---
 
 ## 3. How the server picks work
 
-A timer calls these before it starts you. You normally do not need to call them yourself.
+You call these at the start of the run.
 
 `GET /stories/next` → `{ "story": { ...summary } | null, "feature": { ...summary } | null }`
 
-`story` and `feature` are both `null` when nothing is eligible. `close_feature: true` means every member story is done or cancelled and the feature itself is still open. The script marks that feature `done` and stops. Otherwise the server prefers a started feature, or a started ungrouped story, ahead of unstarted work. Inside a feature it prefers a started story, then higher priority, then membership order. A story whose predecessor is not done or cancelled is not selected.
+`story` and `feature` are both `null` when nothing is eligible. `close_feature: true` means every member story is done or cancelled and the feature itself is still open. Section 2 step 1 marks that feature `done` and stops. Otherwise the server prefers a started feature, or a started ungrouped story, ahead of unstarted work. Inside a feature it prefers a started story, then higher priority, then membership order. A story whose predecessor is not done or cancelled is not selected.
 
 A human can pin one feature or one user story (`PUT /api/queue`). You do not set or clear that pin. When the pin is eligible, this response also has `"pinned": true` and that unit wins, ahead of other started work. A done, cancelled, or blocked pin is skipped and this response has no `pinned` field.
 
@@ -186,7 +210,7 @@ Two gates:
 
 **Comment:** `id`, `ticket_id`, `author`, `body`, `created_at`.
 
-A `user_story` is a container. It stays `open` until its stages are done; the run that finishes the last stage sets it to `done`. A `feature` groups those stories. The script sets the feature to `done` when every member story is done or cancelled.
+A `user_story` is a container. It stays `open` until its stages are done; the run that finishes the last stage sets it to `done`. A `feature` groups those stories. The same run, or a later run that sees `close_feature`, sets the feature to `done` when every member story is done or cancelled.
 
 Standalone `type: task` tickets have no pipeline. Label filtering (`?status=open&label=...`) still works for those.
 
@@ -219,8 +243,10 @@ Standalone `type: task` tickets have no pipeline. Label filtering (`?status=open
 
 **Do**
 
-- Work only the task you were given. Read the story description before you edit a project.
+- Start from `GET /stories/next`. Work only the task it leads you to. Read the story description before you edit a project.
 - Claim or resume before working. Leave a final comment. Sign it with your role name.
+- When `close_feature` is true, `PATCH` that feature to `done` and exit.
+- When you finish the last stage, `PATCH` the story to `done`, then the feature when its `/next` reports `all_complete`.
 - On a failed test, reopen the stage at fault and set your own test ticket back to `open`.
 
 **Don't**
@@ -228,6 +254,7 @@ Standalone `type: task` tickets have no pipeline. Label filtering (`?status=open
 - Don't walk the rest of the pipeline in this run. Context is about 60k; the next firing takes the next stage.
 - Don't edit or delete comments. Add another comment.
 - Don't retry a 409 in a loop.
-- Don't mark a feature done. The timer script does that.
+- Don't mark a feature done unless `close_feature` is true, or that feature's `/next` reports `all_complete`. An empty feature stays open.
 - Don't call `PUT /api/queue`. A human sets which feature or story is next.
+- Don't run `npm` to find or close work. Section 2 is the whole run.
 - Don't cancel someone else's in-progress task. The tester's reopen is the exception.

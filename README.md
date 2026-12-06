@@ -34,7 +34,7 @@ open ──▶ in_progress ──▶ done
   └────────────┴──▶ cancelled
 ```
 
-- **Story runs** call `GET /api/stories/next`, then `GET /api/tickets/<story>/next`, claim that one task, comment, and set `done`. The task `type` is the role. A pinned feature or story jumps the queue. When every member story of a feature is done or cancelled, the script marks the feature done. See [Example usage/README.md](Example%20usage/README.md).
+- **Story runs** call `GET /api/stories/next`, then `GET /api/tickets/<story>/next`, claim that one task, comment, and set `done`. The task `type` is the role. A pinned feature or story jumps the queue. When every member story of a feature is done or cancelled, the agent `PATCH`es the feature to `done`. After the server is started, a run uses the API only. See [Example usage/README.md](Example%20usage/README.md).
 - **Standalone tasks** (`type: task`) can still be polled with `GET /api/tickets?status=open&label=…`.
 - **Humans** create tickets in the UI and watch status/comments update live (5 s polling).
 - A ticket can be set `done` only when everything it depends on is `done` or `cancelled`. Only one task per user story can be `in_progress`. Tickets with no relations keep the old last-write-wins behavior.
@@ -71,7 +71,7 @@ The server exits with a clear error at startup if the database is unreachable or
 | `npm run db:schema` | Create the `tickets` database (if missing) and apply `schema.sql`. Idempotent |
 | `npm run seed`      | **Wipe tickets, comments, relations, and products** and re-insert the demo set (AGT-1 … AGT-22, two products, no pin). Idempotent — local demo DBs only |
 | `npm run setup`     | `db:schema` + `seed` in one go                                               |
-| `npm run next`      | Print the next story and task (and the role file) as JSON. Does not launch an agent |
+| `npm run next`      | Optional. Prints the same choice the agent reads from the API. A firing does not run it |
 
 ## API at a glance
 
@@ -94,4 +94,4 @@ curl -X PATCH http://localhost:4000/api/tickets/AGT-10 \
 
 `PUT /api/queue` with `{ "ticket": "AGT-18" }` makes that story next. `{ "ticket": null }` clears it. When the pin wins, `stories/next` includes `"pinned": true`.
 
-`npm run next` prints the same choice as those two GETs, plus the role file (`Example usage/roles/coder.md` for a `code_task`). On the demo seed that is feature AGT-7, story AGT-8, task AGT-10, with `resume` true, and no pin.
+On the demo seed those two GETs return feature AGT-7, story AGT-8, and task AGT-10 (`code_task`, already `in_progress`). The role file for that type is `Example usage/roles/coder.md`, signed `agent:coder`. The agent reads that from [Example usage/AGENTS.md](Example%20usage/AGENTS.md). There is no pin.

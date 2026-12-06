@@ -167,7 +167,7 @@ one timer firing:
 
 **Failure flow (tester):** test fails → post a detailed comment; PATCH the at-fault stage (usually `code`) back to `open`; **PATCH your own test ticket back to `open` too** (so the story isn’t “busy”); stop. The next firing's `/next` returns the re-opened code task (design is already `done`). After the fix, a later firing claims `test` and re-tests. The story is not complete until a clean pass.
 
-**Runner script.** `scripts/run-next.ts` performs steps 1–3 and prints the story key, task key, `type`, role file, and signing name (or `story: null` when idle). The operator's timer invokes their own local agent with that prompt. The repo does not choose or embed an agent binary. One invocation, one task.
+**Who calls the API.** The agent performs the steps above. The timer starts it with `Example usage/AGENTS.md` and no ticket key. The repo does not choose or embed an agent binary. One invocation, one task. `scripts/run-next.ts` is an optional printer of the same decisions. A firing does not run it.
 
 - The old `?status=open&label=<stage>` polling workflow **remains valid for standalone generic tasks** (`type: task`). The story pipeline does not use it.
 - The `story:<slug>` label mechanism in AGENTS.md §2 is **superseded by relations** — structure lives in the database, not labels. Labels remain for free-form tagging.
@@ -260,11 +260,11 @@ story AGT-18    Login page                       ungrouped, higher priority, mus
 
 - **Type.** `feature` joins the CHECK, named `tickets_type_check`. Existing databases drop the old type check (any `tickets` check whose definition mentions `user_story`) and add the named one. `assertDatabaseReady` fails closed until that check mentions `feature`. No new table or column.
 - **Derived keys** on every summary: `feature_key`, `feature_seq`, `story_key`. `toSummary` must copy them. Create and PATCH re-read through the shared SELECT after the edges exist. `RETURNING *` does not carry them.
-- **`/next` on a story** sees only stage targets at seq 1–4. The predecessor goes in `blocked_by`. The done-gate still sees every outgoing `depends_on`. A feature cannot be marked done while a member is open. A human may mark an empty feature done; the script will not (`all_complete` is false with zero members).
-- **Selection.** Rank 0: a started feature with an eligible story, or a started ungrouped story. Rank 1: a feature whose members are all done or cancelled (the script marks it done and stops). Rank 2: unstarted work. Within a rank: priority, then oldest. Inside a feature: started story, then story priority, then membership seq, then age. A story whose predecessor is not done or cancelled is not eligible, even if one of its stages is `in_progress`.
+- **`/next` on a story** sees only stage targets at seq 1–4. The predecessor goes in `blocked_by`. The done-gate still sees every outgoing `depends_on`. A feature cannot be marked done while a member is open. A human may mark an empty feature done; the agent will not (`all_complete` is false with zero members).
+- **Selection.** Rank 0: a started feature with an eligible story, or a started ungrouped story. Rank 1: a feature whose members are all done or cancelled (the agent marks it done and stops). Rank 2: unstarted work. Within a rank: priority, then oldest. Inside a feature: started story, then story priority, then membership seq, then age. A story whose predecessor is not done or cancelled is not eligible, even if one of its stages is `in_progress`.
 - **`story_busy`** stays one in-progress stage per story. The sibling scan counts only stage targets at seq 1–4, and only when the row being claimed is a stage. It does not widen to the feature.
 - **Story dependencies** stay inside one feature, or both stories are ungrouped. Cross-feature is 400 `invalid_relation`. Cycles are 409 `dependency_cycle`. Move and detach are refused while a story-to-story edge touches the story. Lock ticket ids in ascending order.
-- **`npm run next`** adds `feature` and `feature_title`. It can print `blocked`, `feature_closed`, and the existing shapes. An ungrouped story close does not call feature `/next`. The script still does not launch an agent. The agent still closes the story. The script closes the feature.
+- **A firing uses the API only.** The agent calls `GET /api/stories/next`, then `GET /api/tickets/<story>/next`. It closes the story, and it closes the feature when `close_feature` is true or the feature's `/next` is `all_complete`. An ungrouped story close does not call feature `/next`. `npm run next` is an optional printer of the same decisions. It does not launch an agent, and a firing does not run it.
 - **UI.** No new hash route. The list groups features, their stories, Ungrouped, and Tasks. Feature detail has a Stories card and an add-story form. Story detail can add or remove a predecessor and shows the feature link. Status stays on the existing dropdown.
 
 ### Seed when this phase lands
@@ -304,7 +304,7 @@ None. The model, seq reservation, cross-feature rule, selection rank, empty-feat
 
 - **Node v26** runs `.ts` directly via native type stripping — there is **no build step**, ever.
 - **Postgres** at `127.0.0.1:5432` (user/pass `postgres`/`postgres`, db `tickets`) — a **local install** of PostgreSQL 19 (`/Library/PostgreSQL/19/bin`). No Docker, and **no psql in PATH** on this machine.
-- **Dev server**: `npm run dev` from this folder → `127.0.0.1:4000` (UI + API; log at `/tmp/tickets-dev.log`).
+- **Dev server**: `npm run dev` from this folder → `127.0.0.1:4000` (UI + API; log at `/tmp/tickets-dev.log`). After that, a firing uses the API only. The agent follows `Example usage/AGENTS.md`. `npm run next` is an optional printer and is not part of a firing.
 - **No psql client in PATH.** Do DB work with the project's `pg` dep, e.g.:
   ```bash
   node --env-file=.env -e "import('pg').then(async ({default: pg}) => { const p = new pg.Pool({connectionString: process.env.DATABASE_URL}); console.log((await p.query('SELECT 1')).rows); await p.end(); })"
@@ -323,7 +323,7 @@ None. The model, seq reservation, cross-feature rule, selection rank, empty-feat
 | `public/style.css` | Hand-written dark theme (~280 lines), status colors, responsive. |
 | `schema.sql` + `scripts/apply-schema.ts` | Schema; `npm run db:schema` applies it (idempotent-ish, no psql needed). |
 | `scripts/seed.ts` | Wipe-and-reseed demo data (AGT-1…22, 6 comments, 24 relations, Admin console and Sample game, no pin). |
-| `scripts/run-next.ts` | `npm run next`. Prints the next story/task/role as JSON, including `feature`, `feature_title`, and `pinned` when a pin won. Closes a story that has no stage tasks left, and closes a feature whose members are all done or cancelled. Does not launch an agent. |
+| `scripts/run-next.ts` | Optional `npm run next`. Prints the same choice the agent reads from the API. A firing does not run it. The agent closes a finished story or feature with `PATCH`. |
 | `docs/design.md` | Spec of record. Phase 6 and Phase 7 are implemented in the working tree and not committed. |
 | `docs/plan.md` | Phased checklist — the roadmap. |
 | `Example usage/` | Agent-facing docs: `AGENTS.md`, `README.md`, `roles/{designer,coder,documenter,tester}.md`. Rewritten for the timed loop: next story, next task, role taken from the task type, one task per run. |

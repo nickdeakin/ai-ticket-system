@@ -22,7 +22,7 @@ Base it on what actually shipped — read the coder's summary and, if needed, th
 
 ## When it's your turn
 
-A timer starts you with **one** `document_task`, and only once code is `done`. You will not be handed the test stage. Do not look for other tickets.
+[AGENTS.md](../AGENTS.md) selects one `document_task` for this run, and only once code is `done`. You will not be given the test stage. Do not look for other tickets.
 
 ## Your deliverable
 
@@ -32,7 +32,7 @@ the tester's stage — the last one.
 
 ## How you work
 
-1. You were given one task key. Do not poll.
+1. The task key is the one AGENTS.md selected (`next.key`). Do this task only.
 2. Claim or resume: `PATCH` → `{ "status": "in_progress", "updated_by": "<you>" }`. If it is already `in_progress`, send the same PATCH. On 409, stop.
 3. Read the story description and the code task's comments. Your `depends_on` relation points at that code task.
 4. Write the docs or copy, in the project the story names.

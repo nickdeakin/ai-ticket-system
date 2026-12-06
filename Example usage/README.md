@@ -1,6 +1,6 @@
 # Example usage — a timer, one task, the next role
 
-The ticket system is the work queue. A **feature** groups user stories. You file a **user story** under a feature, or on its own. The server creates four tasks — design, code, document, test — and keeps them in that order. A timer starts a fresh agent for **one** of those tasks. The task's type is the role the agent takes. The agent does the work, marks the task done, and exits. The next firing continues the same story. When the last task is done, the story is closed. When every story in a feature is done or cancelled, the script closes the feature. A later firing starts the next story.
+The ticket system is the work queue. A **feature** groups user stories. You file a **user story** under a feature, or on its own. The server creates four tasks — design, code, document, test — and keeps them in that order. A timer starts a fresh agent for **one** of those tasks. The task's type is the role the agent takes. The agent does the work, marks the task done, and exits. The next firing continues the same story. When the last task is done, the agent marks the story done. When every story in a feature is done or cancelled, the agent marks the feature done. A later firing starts the next story. After the server is up, a firing uses the API only.
 
 There is no special agent mode. The agent is an HTTP client, the same as the browser.
 
@@ -51,44 +51,26 @@ The response is the story plus `created` (design, code, document, test). Priorit
 
 ---
 
-## 2. Let the timer pick the next task
+## 2. Let the timer start one agent
 
-`npm run next` asks for the next story, then the next task, and prints JSON. It does not launch a model. Every object includes `feature` (a key, or null) and `feature_title`. A human can pin one feature or one user story with `PUT /api/queue`. When that pin is the unit being run, the printed object also has `"pinned": true`. The product filter on the board does not change this choice.
+Point the timer at your local agent. One firing, one task. The prompt is:
 
-```bash
-npm run next
-```
+> Execute the next ticket as per AGENTS.md instructions.
 
-```json
-{
-  "feature": "AGT-7",
-  "feature_title": "Add administration section",
-  "story": "AGT-8",
-  "task": "AGT-10",
-  "type": "code_task",
-  "role_file": "Example usage/roles/coder.md",
-  "agent": "agent:coder",
-  "resume": true
-}
-```
+The agent reads [`AGENTS.md`](AGENTS.md) and calls the API. It is not given a ticket key. The repo does not pick the agent binary.
 
-| Output | Meaning |
+`GET /api/stories/next` returns the feature and the story. `GET /api/tickets/<story.key>/next` returns the stage. On the demo seed that is feature AGT-7, story AGT-8, task AGT-10, type `code_task`, status `in_progress`. The type table in AGENTS.md maps `code_task` to `Example usage/roles/coder.md` and `agent:coder`. `in_progress` means resume.
+
+| What the agent sees | What it does |
 | --- | --- |
-| `"story": null` and `"feature": null` | Nothing to run. The timer can stop. |
-| `"feature_closed": true` | The script marked that feature `done`. Stop this firing. |
-| `"closed": true` | That story had no tasks left. The script marked it `done`. |
-| `"blocked": true` | The story is waiting on `waiting_on`. Do not retry. |
-| `"busy": true` | Some other task on the story is `in_progress`. Skip this firing. |
-| `task` + `role_file` | One task to do. `resume: true` means it was already claimed. |
-| `"pinned": true` | A human set this feature or story as next. |
+| `story` and `feature` are both null | Exit. Nothing is eligible. |
+| `close_feature: true` | `PATCH` that feature to `done` as `system`, then exit. |
+| `blocked_by` is non-empty | Exit. The story is waiting on `blocked_by[0].key`. |
+| `all_complete` and `next` null | `PATCH` the story to `done`. If it has a feature and that feature's `/next` is `all_complete`, `PATCH` the feature to `done`. Exit. |
+| `in_progress` contains some other key | Exit. Another stage on this story is claimed. |
+| `next` is a stage | Claim it, do that stage, mark it `done`, exit. |
 
-Point your timer at a command you choose. One invocation, one task. A typical firing:
-
-1. `npm run next`
-2. If there is no `task`, stop.
-3. Start your local agent with [`AGENTS.md`](AGENTS.md), the role file, the story key, the task key, and the `agent` name. Tell it to do that task and exit.
-
-The repo does not pick the agent binary. The agent marks the story `done`. The script marks the feature `done`.
+A human can pin one feature or one user story with `PUT /api/queue`. When that pin is the unit being run, `stories/next` includes `"pinned": true`. The product filter on the board does not change this choice. The agent does not set or clear the pin.
 
 ---
 
@@ -107,7 +89,7 @@ Open <http://127.0.0.1:4000>. The UI polls every 5 seconds.
 
 ## 4. Review
 
-Read the last comment on each stage. If the test failed, the tester reopens the stage at fault and sets its own ticket back to `open`. The next firing is handed that stage again. If the story is waiting on another story, leave the stages as they are. The script closes the story once that predecessor is done or cancelled.
+Read the last comment on each stage. If the test failed, the tester reopens the stage at fault and sets its own ticket back to `open`. The next firing is handed that stage again. If the story is waiting on another story, leave the stages as they are. A later firing marks the story done once that predecessor is done or cancelled.
 
 You can move a status from the dropdown. Closing a story or a feature while something it depends on is still open shows an error naming that ticket. Cancelling a story does **not** cancel its four tasks. Cancelling a feature does **not** cancel its stories.
 
@@ -115,13 +97,15 @@ You can move a status from the dropdown. Closing a story or a feature while some
 
 ## Worked example
 
-The seeded feature **AGT-7 Add administration section** holds **AGT-8 Add administration page**. Design is done. Code (**AGT-10**) is in progress. The user-table story waits on AGT-8. An ungrouped Login page story has higher priority and has not started, so the timer stays on the administration page.
+The seeded feature **AGT-7 Add administration section** holds **AGT-8 Add administration page**. Design is done. Code (**AGT-10**) is in progress. The user-table story waits on AGT-8. An ungrouped Login page story has higher priority and has not started, so the next agent stays on the administration page.
 
 ```bash
-npm run next
-# feature AGT-7, story AGT-8, task AGT-10, type code_task, resume true
+curl http://127.0.0.1:4000/api/stories/next
+# story AGT-8, feature AGT-7
 
-# The coder agent then:
+curl http://127.0.0.1:4000/api/tickets/AGT-8/next
+# next AGT-10, type code_task, status in_progress
+
 curl -X PATCH http://127.0.0.1:4000/api/tickets/AGT-10 \
   -H 'content-type: application/json' \
   -d '{"status":"in_progress","updated_by":"agent:coder"}'
@@ -135,7 +119,7 @@ curl -X PATCH http://127.0.0.1:4000/api/tickets/AGT-10 \
   -d '{"status":"done","updated_by":"agent:coder"}'
 ```
 
-The next firing prints the document task. After document and test, the test run marks **AGT-8** `done`. The user-table story can start on a later firing. The script marks **AGT-7** `done` once every story in that feature is done or cancelled.
+The next firing's `GET /api/tickets/AGT-8/next` returns the document task. After document and test, the test run marks **AGT-8** `done`. The user-table story can start on a later firing. The run that finds every story in **AGT-7** done or cancelled marks **AGT-7** `done` and exits.
 
 ---
 
@@ -154,5 +138,5 @@ The next firing prints the document task. After document and test, the test run 
 | File | For whom | What it is |
 | --- | --- | --- |
 | [`README.md`](README.md) | Humans | This guide. |
-| [`AGENTS.md`](AGENTS.md) | The agent | How to claim, work, and close the one task it was given. |
-| [`roles/`](roles/) | The agent | Designer, coder, documenter, and tester. The timer picks the file from the task type. |
+| [`AGENTS.md`](AGENTS.md) | The agent | How to find the next task through the API, do it, and close it. |
+| [`roles/`](roles/) | The agent | Designer, coder, documenter, and tester. `next.type` picks the file. |

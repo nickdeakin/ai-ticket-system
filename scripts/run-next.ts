@@ -15,6 +15,9 @@
  * Exit 1 on an unexpected HTTP error, or when the next ticket is not a stage.
  * Stderr is prefixed with `[next]` and stdout is empty on those failures.
  *
+ * Optional printer for a human. A timer firing does not run this script.
+ * The agent follows Example usage/AGENTS.md and makes these HTTP calls itself.
+ *
  * Usage: npm run next
  * Base URL: $TICKET_BASE_URL, or http://127.0.0.1:$PORT/api (PORT defaults to 4000).
  */

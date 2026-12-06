@@ -23,7 +23,7 @@ Make it concrete enough that a coder can implement it without guessing — but d
 
 ## When it's your turn
 
-A timer starts you with **one** `design_task`. You are first, so the task is ready when it is handed to you. Do not look for other tickets. How a run is chosen: [AGENTS.md](../AGENTS.md).
+[AGENTS.md](../AGENTS.md) selects one `design_task` for this run by calling the API. You are first, so that task is ready. Do not look for other tickets.
 
 ## Your deliverable
 
@@ -33,7 +33,7 @@ comment as their starting point, so make it self-contained.
 
 ## How you work
 
-1. You were given one task key. Do not poll.
+1. The task key is the one AGENTS.md selected (`next.key`). Do this task only.
 2. Claim or resume: `PATCH` → `{ "status": "in_progress", "updated_by": "<you>" }`. If it is already `in_progress`, send the same PATCH. On 409, stop.
 3. Read the task and the user story description (project path and what done looks like).
 4. Do the design. Post the spec as a comment (`author` = your name).
